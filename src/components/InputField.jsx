@@ -1,7 +1,95 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 
+// Leap year calculation: divisible by 4, except century years unless divisible by 400
+const isLeapYear = (year) => {
+    return (year % 4 === 0 && year % 100 !== 0) || (year % 400 === 0);
+};
+
+// Strict real calendar date validation
+const isValidRealDate = (day, month, year) => {
+    if (!Number.isInteger(day) || !Number.isInteger(month) || !Number.isInteger(year)) {
+        return false;
+    }
+    if (year < 1900 || year > 2100) {
+        return false;
+    }
+    if (month < 1 || month > 12) {
+        return false;
+    }
+    const daysInMonth = [31, (isLeapYear(year) ? 29 : 28), 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    if (day < 1 || day > daysInMonth[month - 1]) {
+        return false;
+    }
+    const dateObj = new Date(year, month - 1, day);
+    if (dateObj.getFullYear() !== year || dateObj.getMonth() !== month - 1 || dateObj.getDate() !== day) {
+        return false;
+    }
+    return true;
+};
+
+// Format as user types (digit-only or slash-separated)
+const formatDateOnType = (val, prevVal = '') => {
+    if (!val) return '';
+
+    const isDeleting = prevVal && val.length < prevVal.length;
+    const sanitized = val.replace(/[^\d/]/g, '');
+
+    // If no slashes exist, auto-insert slashes as digits are typed
+    if (!sanitized.includes('/')) {
+        const digits = sanitized.slice(0, 8);
+        if (digits.length <= 2) {
+            return digits;
+        } else if (digits.length <= 4) {
+            return `${digits.slice(0, 2)}/${digits.slice(2)}`;
+        } else {
+            return `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4, 8)}`;
+        }
+    }
+
+    // Slashes exist (user typed or already formatted)
+    const parts = sanitized.split('/');
+    let day = (parts[0] || '').replace(/\D/g, '').slice(0, 2);
+    let month = (parts[1] || '').replace(/\D/g, '');
+    let year = (parts[2] || '').replace(/\D/g, '').slice(0, 4);
+
+    // If month has more than 2 digits (e.g. user typed month + year without typing second slash)
+    if (month.length > 2 && !year) {
+        year = month.slice(2, 6);
+        month = month.slice(0, 2);
+    } else {
+        month = month.slice(0, 2);
+    }
+
+    if (parts.length === 2 && !parts[1] && isDeleting) {
+        return day;
+    }
+
+    if (parts.length === 3 && !parts[2] && isDeleting) {
+        return `${day}/${month}`;
+    }
+
+    if (year) {
+        return `${day}/${month}/${year}`;
+    }
+
+    if (parts.length === 1) {
+        return day;
+    }
+
+    if (parts.length === 2 && parts[1] === '') {
+        return `${day}/`;
+    }
+
+    if (parts.length === 3 && parts[2] === '') {
+        return `${day}/${month}/`;
+    }
+
+    return `${day}/${month}`;
+};
+
 const DateInputField = ({ value, onChange, disabled, borderClass, placeholder = "DD/MM/YYYY", className, onFocus, variable }) => {
     const inputRef = React.useRef(null);
+    const buttonRef = React.useRef(null);
     const fpRef = React.useRef(null);
     const [displayVal, setDisplayVal] = React.useState("");
     const isDirtyRef = React.useRef(false);
@@ -21,146 +109,220 @@ const DateInputField = ({ value, onChange, disabled, borderClass, placeholder = 
         onChangeRef.current = onChange;
     }, [onChange]);
 
-    // Helper to format ISO YYYY-MM-DD to DD/MM/YYYY
+    // Helper to format ISO YYYY-MM-DD or raw date to DD/MM/YYYY
     const toDisplay = (val) => {
-        return window.formatDateDDMMYYYY ? window.formatDateDDMMYYYY(val) : val;
+        if (!val) return "";
+        const str = String(val).trim();
+        if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
+            const parts = str.split("-");
+            return `${parts[2]}/${parts[1]}/${parts[0]}`;
+        }
+        if (/^\d{4}-\d{2}-\d{2}[ T].*$/.test(str)) {
+            const parts = str.substring(0, 10).split("-");
+            return `${parts[2]}/${parts[1]}/${parts[0]}`;
+        }
+        return window.formatDateDDMMYYYY ? window.formatDateDDMMYYYY(str) : str;
     };
 
     // Helper to convert DD/MM/YYYY to ISO YYYY-MM-DD if valid
     const toStorage = (val) => {
         if (!val) return "";
         const str = String(val).trim();
-        if (/^\d{2}\/\d{2}\/\d{4}$/.test(str)) {
-            const parts = str.split("/");
-            const day = parseInt(parts[0], 10);
-            const month = parseInt(parts[1], 10);
-            const year = parseInt(parts[2], 10);
-            const dateObj = new Date(year, month - 1, day);
-            if (dateObj.getFullYear() === year && dateObj.getMonth() === month - 1 && dateObj.getDate() === day) {
+        const m = str.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+        if (m) {
+            const day = parseInt(m[1], 10);
+            const month = parseInt(m[2], 10);
+            const year = parseInt(m[3], 10);
+            if (isValidRealDate(day, month, year)) {
                 return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
             }
         }
-        return str; // Return raw string if invalid/incomplete
+        return str; // Return raw string if invalid/incomplete so validation handles it
     };
 
-    // Sync external value to displayVal
+    // Sync external value to displayVal and Flatpickr instance
     React.useEffect(() => {
         setDisplayVal(toDisplay(value));
         isDirtyRef.current = false;
+        if (fpRef.current && value) {
+            if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+                const parts = value.split("-");
+                const y = parseInt(parts[0], 10);
+                const m = parseInt(parts[1], 10);
+                const d = parseInt(parts[2], 10);
+                if (isValidRealDate(d, m, y)) {
+                    fpRef.current.setDate(new Date(y, m - 1, d), false);
+                }
+            } else if (/^\d{2}\/\d{2}\/\d{4}$/.test(value)) {
+                const parts = value.split("/");
+                const d = parseInt(parts[0], 10);
+                const m = parseInt(parts[1], 10);
+                const y = parseInt(parts[2], 10);
+                if (isValidRealDate(d, m, y)) {
+                    fpRef.current.setDate(new Date(y, m - 1, d), false);
+                }
+            }
+        }
     }, [value]);
 
-    // Initialize/Destroy Flatpickr once on mount
-    React.useEffect(() => {
-        if (!inputRef.current) return;
-        let isMounted = true;
+    // Ensure Flatpickr is instantiated on buttonRef and positioned to inputRef
+    const ensureFp = useCallback(async () => {
+        if (fpRef.current) return fpRef.current;
+        if (!buttonRef.current || !inputRef.current) return null;
 
-        const initFp = async () => {
-            if (!window.flatpickr && window.loadFlatpickr) {
-                try {
-                    await window.loadFlatpickr();
-                } catch (err) {
-                    console.warn("Failed to load flatpickr dynamically:", err);
+        if (!window.flatpickr && window.loadFlatpickr) {
+            try {
+                await window.loadFlatpickr();
+            } catch (err) {
+                console.warn("Failed to load flatpickr dynamically:", err);
+                return null;
+            }
+        }
+
+        if (!buttonRef.current || !inputRef.current || !window.flatpickr) return null;
+
+        fpRef.current = window.flatpickr(buttonRef.current, {
+            positionElement: inputRef.current,
+            dateFormat: "d/m/Y",
+            clickOpens: false,
+            onChange: (selectedDates) => {
+                if (selectedDates && selectedDates.length > 0) {
+                    const dateObj = selectedDates[0];
+                    const year = dateObj.getFullYear();
+                    const month = String(dateObj.getMonth() + 1).padStart(2, '0');
+                    const day = String(dateObj.getDate()).padStart(2, '0');
+                    const isoDate = `${year}-${month}-${day}`;
+                    const displayDate = `${day}/${month}/${year}`;
+                    setDisplayVal(displayDate);
+                    isDirtyRef.current = false;
+                    console.log(`[DateInputField Selected] Field: ${variable || 'date'}, Selected date value: "${isoDate}"`);
+                    onChangeRef.current(isoDate);
                 }
             }
+        });
 
-            if (!isMounted || !inputRef.current) return;
-
-            if (window.flatpickr) {
-                fpRef.current = window.flatpickr(inputRef.current, {
-                    dateFormat: "d/m/Y",
-                    allowInput: true,
-                    clickOpens: true,
-                    onChange: (selectedDates, dateStr) => {
-                        if (selectedDates.length > 0) {
-                            const dateObj = selectedDates[0];
-                            const year = dateObj.getFullYear();
-                            const month = String(dateObj.getMonth() + 1).padStart(2, '0');
-                            const day = String(dateObj.getDate()).padStart(2, '0');
-                            const isoDate = `${year}-${month}-${day}`;
-                            console.log(`[DateInputField Selected] Field: ${variable || 'date'}, Selected date value: "${isoDate}"`);
-                            onChangeRef.current(isoDate);
-                        } else {
-                            console.log(`[DateInputField Selected] Field: ${variable || 'date'}, Selected date value: "${dateStr}"`);
-                            onChangeRef.current(dateStr);
-                        }
-                    }
-                });
-
-                // Sync initial value once initialized
-                if (value && fpRef.current) {
-                    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-                        const dateObj = window.flatpickr.parseDate(value, "Y-m-d");
-                        if (dateObj) fpRef.current.setDate(dateObj, false);
-                    } else if (/^\d{2}\/\d{2}\/\d{4}$/.test(value)) {
-                        const dateObj = window.flatpickr.parseDate(value, "d/m/Y");
-                        if (dateObj) fpRef.current.setDate(dateObj, false);
-                    }
+        // Sync initial date into picker if present
+        if (value && fpRef.current) {
+            if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+                const parts = value.split("-");
+                const y = parseInt(parts[0], 10);
+                const m = parseInt(parts[1], 10);
+                const d = parseInt(parts[2], 10);
+                if (isValidRealDate(d, m, y)) {
+                    fpRef.current.setDate(new Date(y, m - 1, d), false);
                 }
+            }
+        }
+
+        return fpRef.current;
+    }, [variable, value]);
+
+    // Initialize Flatpickr on mount & handle scroll repositioning
+    React.useEffect(() => {
+        let isMounted = true;
+        ensureFp();
+
+        const scrollContainer = inputRef.current?.closest('.overflow-y-auto, [class*="overflow-y"]') || window;
+        const handleScroll = () => {
+            if (fpRef.current && fpRef.current.isOpen) {
+                fpRef.current._positionCalendar();
             }
         };
-
-        initFp();
+        scrollContainer.addEventListener('scroll', handleScroll, { passive: true });
 
         return () => {
             isMounted = false;
+            scrollContainer.removeEventListener('scroll', handleScroll);
             if (fpRef.current) {
                 fpRef.current.destroy();
                 fpRef.current = null;
             }
         };
-    }, [variable]); // Re-run only if field name changes
-
-    // Sync external value with flatpickr selected date
-    React.useEffect(() => {
-        if (fpRef.current && window.flatpickr) {
-            if (value) {
-                if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-                    const dateObj = window.flatpickr.parseDate(value, "Y-m-d");
-                    if (dateObj) fpRef.current.setDate(dateObj, false);
-                } else if (/^\d{2}\/\d{2}\/\d{4}$/.test(value)) {
-                    const dateObj = window.flatpickr.parseDate(value, "d/m/Y");
-                    if (dateObj) fpRef.current.setDate(dateObj, false);
-                }
-            } else {
-                fpRef.current.clear(false);
-            }
-        }
-    }, [value]);
+    }, [ensureFp]);
 
     // Handle keystroke typing & auto-slashing
     const handleInputChange = (e) => {
-        let val = e.target.value;
-        let clean = val.replace(/\D/g, "");
-        let formatted = "";
-        
-        if (clean.length > 0) {
-            formatted += clean.substring(0, 2);
-        }
-        if (clean.length > 2) {
-            formatted += "/" + clean.substring(2, 4);
-        }
-        if (clean.length > 4) {
-            formatted += "/" + clean.substring(4, 8);
-        }
-        
+        const raw = e.target.value;
+        const formatted = formatDateOnType(raw, displayVal);
         setDisplayVal(formatted);
-        isDirtyRef.current = true;
 
-        // Propagate immediately if it's a complete valid date or if it's empty
-        if (formatted.length === 10 || formatted === "") {
-            onChangeRef.current(toStorage(formatted));
+        // Propagate complete 10-char date or empty string immediately
+        if (formatted.length === 10) {
+            const stored = toStorage(formatted);
+            onChangeRef.current(stored);
             isDirtyRef.current = false;
+            // Sync Flatpickr selected date if valid
+            if (fpRef.current && stored !== formatted) {
+                const parts = formatted.split("/");
+                const day = parseInt(parts[0], 10);
+                const month = parseInt(parts[1], 10);
+                const year = parseInt(parts[2], 10);
+                if (isValidRealDate(day, month, year)) {
+                    fpRef.current.setDate(new Date(year, month - 1, day), false);
+                }
+            }
+        } else if (formatted === "") {
+            onChangeRef.current("");
+            isDirtyRef.current = false;
+            if (fpRef.current) fpRef.current.clear(false);
         } else {
-            // Propagate partial/incomplete string so validation is aware
-            onChangeRef.current(formatted);
+            // Keep dirty state while actively typing partial string
+            isDirtyRef.current = true;
         }
     };
 
     const handleInputBlur = () => {
         if (isDirtyRef.current) {
+            const m = displayVal.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+            if (m) {
+                const day = parseInt(m[1], 10);
+                const month = parseInt(m[2], 10);
+                const year = parseInt(m[3], 10);
+                if (isValidRealDate(day, month, year)) {
+                    const normalized = `${String(day).padStart(2, '0')}/${String(month).padStart(2, '0')}/${year}`;
+                    setDisplayVal(normalized);
+                    onChangeRef.current(`${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`);
+                    isDirtyRef.current = false;
+                    return;
+                }
+            }
             onChangeRef.current(toStorage(displayVal));
             isDirtyRef.current = false;
         }
+    };
+
+    const handleCalendarToggle = async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (disabled) return;
+
+        let fp = fpRef.current;
+        if (!fp) {
+            fp = await ensureFp();
+        }
+        if (!fp) return;
+
+        if (!fp.isOpen) {
+            // Pre-sync calendar to current date if valid
+            if (displayVal) {
+                const m = displayVal.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+                if (m) {
+                    const day = parseInt(m[1], 10);
+                    const month = parseInt(m[2], 10);
+                    const year = parseInt(m[3], 10);
+                    if (isValidRealDate(day, month, year)) {
+                        fp.setDate(new Date(year, month - 1, day), false);
+                    }
+                }
+            } else if (value && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
+                const dateObj = window.flatpickr?.parseDate(value, "Y-m-d");
+                if (dateObj) fp.setDate(dateObj, false);
+            } else {
+                fp.clear(false);
+            }
+        }
+
+        fp.toggle();
     };
 
     const finalClass = className || `w-full px-3 py-2 border rounded focus:outline-none ${borderClass} ${disabled ? 'bg-gray-100 text-gray-500 cursor-not-allowed' : ''}`;
@@ -174,16 +336,31 @@ const DateInputField = ({ value, onChange, disabled, borderClass, placeholder = 
                 onChange={handleInputChange}
                 onBlur={handleInputBlur}
                 onFocus={onFocus}
-                placeholder={placeholder}
+                placeholder={placeholder || "DD/MM/YYYY"}
                 disabled={disabled}
                 className={`${finalClass} pr-10`}
-                id="custom-date-input"
+                id={`field-${variable}`}
+                name={variable}
+                data-field-key={variable}
+                data-testid="custom-date-input"
+                autoComplete="off"
             />
-            <div className="absolute inset-y-0 right-0 pr-3 flex items-center pointer-events-none text-slate-400">
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <button
+                ref={buttonRef}
+                type="button"
+                onClick={handleCalendarToggle}
+                disabled={disabled}
+                tabIndex={0}
+                aria-label={`Open calendar for ${variable || 'date'}`}
+                title="Open calendar"
+                data-testid="calendar-toggle-btn"
+                data-field-key={variable}
+                className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-blue-600 focus:outline-none focus:text-blue-600 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
+            >
+                <svg className="w-4 h-4 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
                 </svg>
-            </div>
+            </button>
         </div>
     );
 };
@@ -294,8 +471,14 @@ const InputField = ({ label, value, onChange, type = "text", placeholder = "", d
 };
 
 // Global backward compatibility
-window.DateInputField = DateInputField;
-window.InputField = InputField;
-export { DateInputField };
+if (typeof window !== 'undefined') {
+    window.DateInputField = DateInputField;
+    window.InputField = InputField;
+    window.isLeapYear = isLeapYear;
+    window.isValidRealDate = isValidRealDate;
+    window.formatDateOnType = formatDateOnType;
+}
+
+export { DateInputField, isLeapYear, isValidRealDate, formatDateOnType };
 export default InputField;
 

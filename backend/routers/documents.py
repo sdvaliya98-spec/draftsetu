@@ -18,6 +18,7 @@ GET  /api/documents/{tracking_id}/download — Download generated file
 
 from fastapi import APIRouter, Depends, HTTPException, status, Request, Response, BackgroundTasks, Query
 from fastapi.responses import FileResponse, JSONResponse
+from starlette.concurrency import run_in_threadpool
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 from typing import Optional, Union
@@ -272,7 +273,8 @@ async def generate_document(
 
     # 4. Render DOCX
     try:
-        rendered_path = render_docx_template(
+        rendered_path = await run_in_threadpool(
+            render_docx_template,
             template_path=template_path,
             data=req.data,
             output_path=docx_output,

@@ -90,6 +90,31 @@ const getFieldType = (variableName, fallbackType = 'text') => {
     return fallbackType || 'text';
 };
 
+const isLeapYear = (year) => {
+    return (year % 4 === 0 && year % 100 !== 0) || (year % 400 === 0);
+};
+
+const isValidRealDate = (day, month, year) => {
+    if (!Number.isInteger(day) || !Number.isInteger(month) || !Number.isInteger(year)) {
+        return false;
+    }
+    if (year < 1900 || year > 2100) {
+        return false;
+    }
+    if (month < 1 || month > 12) {
+        return false;
+    }
+    const daysInMonth = [31, (isLeapYear(year) ? 29 : 28), 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    if (day < 1 || day > daysInMonth[month - 1]) {
+        return false;
+    }
+    const dateObj = new Date(year, month - 1, day);
+    if (dateObj.getFullYear() !== year || dateObj.getMonth() !== month - 1 || dateObj.getDate() !== day) {
+        return false;
+    }
+    return true;
+};
+
 const validateField = (name, val) => {
     if (val === null || val === undefined || val === '') {
         return null;
@@ -112,8 +137,7 @@ const validateField = (name, val) => {
             const month = parseInt(parts[1], 10);
             const day = parseInt(parts[2], 10);
             
-            const dateObj = new Date(year, month - 1, day);
-            if (dateObj.getFullYear() !== year || dateObj.getMonth() !== month - 1 || dateObj.getDate() !== day) {
+            if (!isValidRealDate(day, month, year)) {
                 return "અમાન્ય તારીખ (Invalid Date)";
             }
             return null;
@@ -124,8 +148,7 @@ const validateField = (name, val) => {
             const month = parseInt(parts[1], 10);
             const year = parseInt(parts[2], 10);
             
-            const dateObj = new Date(year, month - 1, day);
-            if (dateObj.getFullYear() !== year || dateObj.getMonth() !== month - 1 || dateObj.getDate() !== day) {
+            if (!isValidRealDate(day, month, year)) {
                 return "અમાન્ય તારીખ (Invalid Date)";
             }
             return null;
@@ -446,6 +469,8 @@ if (typeof window !== 'undefined') {
     window.processFieldValue = processFieldValue;
     window.getFieldType = getFieldType;
     window.validateField = validateField;
+    window.isLeapYear = isLeapYear;
+    window.isValidRealDate = isValidRealDate;
     window.REPEATER_TITLES = REPEATER_TITLES;
     window.REPEATER_FIELD_LABELS = REPEATER_FIELD_LABELS;
     window.getRepeaterTitle = getRepeaterTitle;
@@ -458,6 +483,8 @@ export {
     processFieldValue,
     getFieldType,
     validateField,
+    isLeapYear,
+    isValidRealDate,
     REPEATER_TITLES,
     REPEATER_FIELD_LABELS,
     getRepeaterTitle,

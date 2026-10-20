@@ -94,6 +94,26 @@ const LazyFallback = () => (
     </div>
 );
 
+const EditorSkeletonFallback = () => (
+    <div className="flex flex-1 h-full overflow-hidden bg-slate-100">
+        <div className="w-[480px] flex-shrink-0 h-full bg-white shadow-xl z-20 overflow-y-auto custom-scrollbar flex flex-col border-r border-slate-200 p-6 space-y-5 animate-pulse">
+            <div className="h-7 bg-slate-200 rounded-lg w-2/3"></div>
+            <div className="h-4 bg-slate-100 rounded w-1/2"></div>
+            <div className="space-y-3 pt-4">
+                <div className="h-10 bg-slate-100 rounded-xl"></div>
+                <div className="h-10 bg-slate-100 rounded-xl"></div>
+                <div className="h-10 bg-slate-100 rounded-xl"></div>
+                <div className="h-10 bg-slate-100 rounded-xl"></div>
+            </div>
+        </div>
+        <div className="flex-1 h-full overflow-hidden p-6 space-y-4 animate-pulse">
+            <div className="h-14 bg-white rounded-2xl border border-slate-200 shadow-xs"></div>
+            <div className="h-32 bg-white rounded-2xl border border-slate-200 shadow-xs"></div>
+            <div className="h-96 bg-white rounded-2xl border border-slate-200 shadow-xs"></div>
+        </div>
+    </div>
+);
+
 const LazyAdminPanel = React.lazy(() => import('./src/components/AdminPanel.jsx'));
 const LazyWalletDashboard = React.lazy(() => import('./src/components/WalletDashboard.jsx'));
 const LazyTemplateEditorModal = React.lazy(() => import('./src/components/TemplateEditorModal.jsx'));
@@ -1869,12 +1889,11 @@ const App = () => {
                         </div>
                     )}
                     {currentView === 'editor' && (
-                        <React.Suspense fallback={<LazyFallback />}>
+                        <React.Suspense fallback={<EditorSkeletonFallback />}>
                             <div className="flex flex-1 h-full overflow-hidden bg-slate-100">
                                 {/* Left: Form Panel */}
                                 <div className="w-[480px] flex-shrink-0 h-full bg-white shadow-xl z-20 overflow-y-auto custom-scrollbar flex flex-col border-r border-slate-200">
                                     <LazyFormPanel
-                                        key={activeTemplateId}
                                         templates={allTemplates}
                                         activeTemplateId={activeTemplateId}
                                         onTemplateChange={handleTemplateSelect}
@@ -1908,7 +1927,6 @@ const App = () => {
                                 {/* Right: DOCX Preview Panel */}
                                 <div className="flex-1 h-full overflow-hidden">
                                     <LazyDocumentPreview
-                                        key={activeTemplateId}
                                         template={activeTemplate}
                                         data={data}
                                         printRef={printRef}

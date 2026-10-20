@@ -134,18 +134,32 @@ const DocumentPreview = ({ template, data, printRef, pageSize = 'A4', templateId
         };
     }, []);
 
-    // Check LibreOffice availability on mount
+    // Check LibreOffice availability on mount (deduplicated via shared getter)
     useEffect(() => {
         if (isDownloading) return;
-        if (window.apiFetch) {
-            window.apiFetch('/api/documents/libreoffice-status')
-                .then(r => r.json())
-                .then(d => setPdfAvailable(d.available))
-                .catch(() => setPdfAvailable(false));
-        } else {
-            setPdfAvailable(false);
-        }
+        const fetchStatus = typeof window._getLibreOfficeStatus === 'function'
+            ? window._getLibreOfficeStatus()
+            : (window.apiFetch ? window.apiFetch('/api/documents/libreoffice-status').then(r => r.json()) : Promise.resolve({ available: false }));
+
+        fetchStatus
+            .then(d => setPdfAvailable(Boolean(d?.available)))
+            .catch(() => setPdfAvailable(false));
     }, [isDownloading]);
+
+    // Pre-warm DOCX preview libraries in background without blocking editor startup
+    useEffect(() => {
+        if (typeof window.loadDocxPreview === 'function' && (!window.docx || !window.JSZip)) {
+            window.loadDocxPreview().catch(err => {
+                console.warn('[DocumentPreview] Pre-warm notice (will retry on demand):', err?.message || err);
+            });
+        }
+    }, []);
+
+    // Clear stale errors when template changes
+    useEffect(() => {
+        setLastError(null);
+        setPreviewError(null);
+    }, [templateId]);
 
     const activeTemplateId = templateId || window._activeTemplateId;
 

@@ -714,14 +714,19 @@ const FormPanel = ({
     React.useEffect(() => {
         window._activeTemplateId = activeTemplateId;
         setGenerateError(null);
+        setGenerateSuccess(null);
+        setShowRequiredErrors(false);
     }, [activeTemplateId]);
 
-    // Check PDF engine availability
+    // Check PDF engine availability (deduplicated via shared getter)
     React.useEffect(() => {
         if (isDownloading) return;
-        window.apiFetch('/api/documents/libreoffice-status')
-            .then(r => r.json())
-            .then(d => setPdfStatus(d))
+        const fetchStatus = typeof window._getLibreOfficeStatus === 'function'
+            ? window._getLibreOfficeStatus()
+            : window.apiFetch('/api/documents/libreoffice-status').then(r => r.json());
+
+        fetchStatus
+            .then(d => setPdfStatus(d || { available: false, engine: null }))
             .catch(() => setPdfStatus({ available: false, engine: null }));
     }, [isDownloading]);
 
@@ -1568,16 +1573,36 @@ const FormPanel = ({
                                             type="button"
                                             onClick={async () => {
                                                 try {
+                                                    const stableTemplateId = activeTemplate?.template_id || (activeTemplate?.id && String(activeTemplate.id).startsWith('tpl_') ? activeTemplate.id : null) || (activeTemplateId && String(activeTemplateId).startsWith('tpl_') ? activeTemplateId : null);
+
+                                                    let nameCandidate = null;
                                                     let baseName = activeTemplate?.slug;
                                                     if (!baseName && activeTemplate?.name) {
                                                         baseName = activeTemplate.name.trim().toLowerCase().replace(/[\s-]+/g, '_');
                                                     }
-                                                    if (!baseName) baseName = activeTemplateId;
+                                                    if (baseName && !/[/\\()[\]{}]/.test(baseName)) {
+                                                        nameCandidate = `${baseName}_demo`;
+                                                    }
 
-                                                    const datasetId = `${baseName}_demo`;
+                                                    const templateIdCandidate = stableTemplateId ? `${stableTemplateId}_demo` : (activeTemplateId ? `${activeTemplateId}_demo` : null);
 
-                                                    const res = await window.apiFetch(`/api/demo-datasets/${datasetId}`);
-                                                    if (res.ok) {
+                                                    let res = null;
+                                                    if (nameCandidate) {
+                                                        try {
+                                                            const checkRes = await window.apiFetch(`/api/demo-datasets/${nameCandidate}`);
+                                                            if (checkRes.ok) {
+                                                                res = checkRes;
+                                                            }
+                                                        } catch (_) {
+                                                            res = null;
+                                                        }
+                                                    }
+
+                                                    if (!res && templateIdCandidate) {
+                                                        res = await window.apiFetch(`/api/demo-datasets/${templateIdCandidate}`);
+                                                    }
+
+                                                    if (res && res.ok) {
                                                         const dataset = await res.json();
                                                         const mappedDataset = { ...dataset };
                                                         structuredVariables.forEach(group => {
