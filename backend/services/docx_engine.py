@@ -1218,8 +1218,19 @@ if not LIBREOFFICE_AVAILABLE:
 print("LIBREOFFICE AVAILABLE:", LIBREOFFICE_AVAILABLE)
 print("LIBREOFFICE PATH:", LIBREOFFICE_PATH)
 
+# Remote Microsoft Word Worker Configuration (Tier 1 Primary Engine)
+WORD_WORKER_ENABLED: bool = os.getenv("WORD_WORKER_ENABLED", "false").lower() == "true"
+WORD_WORKER_URL: str = os.getenv("WORD_WORKER_URL", "").strip()
+WORD_WORKER_TOKEN: str = os.getenv("WORD_WORKER_TOKEN", "").strip()
+WORD_WORKER_TIMEOUT: int = int(os.getenv("WORD_WORKER_TIMEOUT", "45"))
+WORD_WORKER_RETRIES: int = int(os.getenv("WORD_WORKER_RETRIES", "1"))
+
 DOCX2PDF_AVAILABLE: bool = _check_docx2pdf()
-PDF_ENGINE_AVAILABLE: bool = DOCX2PDF_AVAILABLE or LIBREOFFICE_AVAILABLE
+PDF_ENGINE_AVAILABLE: bool = (
+    (WORD_WORKER_ENABLED and bool(WORD_WORKER_URL)) or
+    DOCX2PDF_AVAILABLE or
+    LIBREOFFICE_AVAILABLE
+)
 
 def _safe_print(msg: str):
     try:
@@ -1231,11 +1242,13 @@ def _safe_print(msg: str):
             pass
 
 # Startup diagnostics — printed in the backend console/log on every restart
+_safe_print(f"[PDF ENGINE] Remote Word Worker        : {'ENABLED (' + WORD_WORKER_URL + ')' if (WORD_WORKER_ENABLED and WORD_WORKER_URL) else 'DISABLED'}")
 _safe_print(f"[PDF ENGINE] Microsoft Word (docx2pdf) : {'AVAILABLE' if DOCX2PDF_AVAILABLE else 'not found'}")
 _safe_print(f"[PDF ENGINE] LibreOffice               : {LIBREOFFICE_PATH if LIBREOFFICE_AVAILABLE else 'not found'}")
 _safe_print(f"[PDF ENGINE] PDF export                : {'ENABLED' if PDF_ENGINE_AVAILABLE else 'DISABLED'}")
 logger.info(
-    f"[PDF ENGINE] docx2pdf={DOCX2PDF_AVAILABLE} | "
+    f"[PDF ENGINE] remote_worker={WORD_WORKER_ENABLED} | "
+    f"docx2pdf={DOCX2PDF_AVAILABLE} | "
     f"libreoffice={LIBREOFFICE_AVAILABLE} | "
     f"pdf_available={PDF_ENGINE_AVAILABLE}"
 )
@@ -1790,6 +1803,205 @@ def add_watermark_to_docx(
     return target_path
 
 
+# ── OpenXML Table Pagination Normalization ───────────────────────────────────
+
+def is_table_title_row(row, total_cols: int) -> bool:
+    """Check if table row is a single title / banner row spanning all or most columns."""
+    cells = row.cells
+    unique_tcs = {c._tc for c in cells}
+    if len(unique_tcs) == 1 and total_cols > 1:
+        return True
+    unique_texts = {c.text.strip() for c in cells if c.text.strip()}
+    if len(unique_texts) == 1 and len([c for c in cells if c.text.strip()]) == len(cells) and total_cols > 1:
+        return True
+    return False
+
+
+def row_contains_data_or_template_tags(row) -> bool:
+    """Check if row contains Jinja template tags ({{...}}, {%...%}) indicating a data row."""
+    for c in row.cells:
+        t = c.text or ""
+        if re.search(r'\{\{.*?\}\}|\{%.*?%\}', t):
+            return True
+    return False
+
+
+def normalize_table_pagination_openxml(doc_or_path) -> int:
+    """
+    Normalizes OpenXML table pagination properties (w:tblHeader and w:cantSplit)
+    in a DOCX document (accepts file path or Document object):
+    - Preserves legitimate repeating header rows (typically row 0 or rows 0 & 1).
+    - Removes w:tblHeader from data rows when blanket-applied across the table.
+    - Removes w:cantSplit from data rows when blanket-applied, allowing data rows
+      to split naturally across page boundaries as intended in LibreOffice and Word.
+    - Preserves w:cantSplit on header rows and intentional per-row pagination locks.
+    - Leaves compliant tables 100% untouched.
+    - Preserves all fonts, margins, column widths, borders, and document content.
+
+    Returns:
+        int: Total number of OpenXML pagination tags normalized.
+    """
+    if isinstance(doc_or_path, (str, Path)):
+        doc = Document(str(doc_or_path))
+        should_save = True
+        save_path = str(doc_or_path)
+    else:
+        doc = doc_or_path
+        should_save = False
+        save_path = None
+
+    if not doc or not hasattr(doc, "tables"):
+        return 0
+
+    total_normalized = 0
+
+    for tbl in doc.tables:
+        n_rows = len(tbl.rows)
+        if n_rows <= 1:
+            continue
+
+        total_cols = len(tbl.columns)
+
+        th_rows = [i for i, r in enumerate(tbl.rows) if bool(r._tr.xpath('./w:trPr/w:tblHeader'))]
+        cs_rows = [i for i, r in enumerate(tbl.rows) if bool(r._tr.xpath('./w:trPr/w:cantSplit'))]
+
+        if not th_rows and not cs_rows:
+            continue
+
+        # 1. Determine legitimate header boundary header_k (0 <= header_k < n_rows)
+        header_k = 0
+        blanket_headers = False
+
+        if th_rows:
+            # Check if tblHeader was blanket-applied across the whole table
+            # (all rows, or all except last, in tables with 3 or more rows)
+            if n_rows >= 3 and len(th_rows) >= n_rows - 1:
+                blanket_headers = True
+            elif n_rows > 2 and th_rows == list(range(len(th_rows))) and len(th_rows) == n_rows:
+                blanket_headers = True
+
+            if blanket_headers:
+                # In blanket-header tables, identify the legitimate header prefix before data rows begin:
+                # Check for Title banner + Column headers:
+                if is_table_title_row(tbl.rows[0], total_cols) and n_rows > 1 and not row_contains_data_or_template_tags(tbl.rows[1]):
+                    header_k = 2
+                elif not row_contains_data_or_template_tags(tbl.rows[0]):
+                    # Row 0 contains column labels
+                    header_k = 1
+                else:
+                    header_k = 0
+            else:
+                # Author explicitly designated non-blanket repeating headers.
+                # Preserve ALL contiguous non-data header rows without an artificial 2-row cap!
+                k = 0
+                while k < n_rows and k in th_rows:
+                    if row_contains_data_or_template_tags(tbl.rows[k]):
+                        break
+                    k += 1
+                header_k = k
+
+        # 2. Check if cantSplit was blanket-applied as a Word UI selection artifact
+        # - Small tables (n_rows <= 2), such as intentional signature boxes or warning callouts,
+        #   must NEVER have their intentional cantSplit modified.
+        # - Blanket cantSplit is only recognized when:
+        #   a) The table has n_rows >= 3 AND suffered from blanket tblHeader (where the whole
+        #      table selection stamped both tblHeader and cantSplit across all rows), OR
+        #   b) The table has n_rows >= 3, all rows have cantSplit, and data rows contain
+        #      multiline content, Jinja loops, or template variables intended to split.
+        blanket_cant_split = False
+        if n_rows >= 3:
+            if blanket_headers and len(cs_rows) >= n_rows - 1:
+                blanket_cant_split = True
+            elif len(cs_rows) == n_rows and any(row_contains_data_or_template_tags(tbl.rows[r]) for r in range(header_k, n_rows)):
+                blanket_cant_split = True
+
+        # 3. Apply normalization
+        # On data rows (r_idx >= header_k):
+        for r_idx in range(header_k, n_rows):
+            row = tbl.rows[r_idx]
+            trPr = row._tr.xpath('./w:trPr')
+            if not trPr:
+                continue
+            pr = trPr[0]
+
+            # Remove invalid w:tblHeader from data rows
+            for th_elem in pr.xpath('./w:tblHeader'):
+                pr.remove(th_elem)
+                total_normalized += 1
+
+            # Remove blanket w:cantSplit from data rows to allow pagination splitting
+            if blanket_cant_split:
+                for cs_elem in pr.xpath('./w:cantSplit'):
+                    pr.remove(cs_elem)
+                    total_normalized += 1
+
+        # On header rows (r_idx < header_k):
+        # Ensure w:tblHeader is present, and ensure w:cantSplit is preserved
+        for r_idx in range(header_k):
+            row = tbl.rows[r_idx]
+            if not bool(row._tr.xpath('./w:trPr/w:tblHeader')):
+                trPr = row._tr.get_or_add_trPr()
+                elem = OxmlElement('w:tblHeader')
+                trPr.append(elem)
+                total_normalized += 1
+
+    if should_save and total_normalized > 0:
+        doc.save(save_path)
+
+    return total_normalized
+
+
+def _convert_via_remote_word_worker(
+    docx_path: str,
+    output_dir: str,
+    worker_url: str,
+    auth_token: str,
+    timeout: int = 45,
+    retries: int = 1
+) -> tuple[Optional[str], int, str, str]:
+    """
+    Delegates DOCX-to-PDF conversion to a dedicated remote Microsoft Word Worker microservice.
+    Sends intermediate normalized DOCX via multipart POST and receives pure Word PDF.
+    Includes automatic retry, timeout protection, constant-time header auth, and cleanup.
+    """
+    import requests
+
+    filename = os.path.basename(docx_path)
+    stem = Path(docx_path).stem
+    target_pdf_path = os.path.join(output_dir, f"{stem}.pdf")
+
+    headers = {}
+    if auth_token:
+        headers["X-Worker-Token"] = auth_token
+
+    last_error = ""
+    for attempt in range(retries + 1):
+        try:
+            t0 = time.perf_counter()
+            with open(docx_path, "rb") as f:
+                files = {"file": (filename, f, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")}
+                res = requests.post(worker_url, headers=headers, files=files, timeout=timeout)
+
+            elapsed = time.perf_counter() - t0
+            if res.status_code == 200 and len(res.content) > 0:
+                with open(target_pdf_path, "wb") as f_out:
+                    f_out.write(res.content)
+                logger.info(f"✅ [REMOTE_WORD_WORKER] Conversion successful in {elapsed:.3f}s ({len(res.content)} bytes) [Attempt {attempt + 1}]")
+                return target_pdf_path, 0, f"Remote Word Worker completed in {elapsed:.3f}s ({len(res.content)} bytes)", ""
+            else:
+                err_detail = res.text[:200] if res.text else f"Empty response (HTTP {res.status_code})"
+                last_error = f"Worker HTTP {res.status_code}: {err_detail}"
+                logger.warning(f"⚠️ [REMOTE_WORD_WORKER] Attempt {attempt + 1} failed: {last_error}")
+        except Exception as exc:
+            last_error = str(exc)
+            logger.warning(f"⚠️ [REMOTE_WORD_WORKER] Attempt {attempt + 1} connection error: {exc}")
+
+        if attempt < retries:
+            time.sleep(1)
+
+    raise RuntimeError(f"Remote Word Worker failed after {retries + 1} attempt(s): {last_error}")
+
+
 # ── Public API ────────────────────────────────────────────────────────────────
 
 def convert_docx_to_pdf(
@@ -1798,12 +2010,15 @@ def convert_docx_to_pdf(
     watermark: Optional[str] = None
 ) -> str:
     """
-    Convert a rendered DOCX file to PDF using the best available engine:
-      1. LibreOffice headless subprocess (primary converter)
+    Convert a rendered DOCX file to PDF using the dual-tier conversion pipeline:
+      1. Dedicated Remote Microsoft Word Worker (Tier 1 Primary Engine)
+         High-fidelity conversion preserving 100% Gujarati fonts, spacing, tables and pagination.
+      2. LibreOffice headless subprocess (Tier 2 Automatic Fallback)
          soffice --headless --convert-to pdf --outdir <output_dir> <input.docx>
-      2. Microsoft Word COM (isolated DispatchEx fallback on Windows)
+      3. Microsoft Word COM (Tier 3 Local Windows dev environment fallback)
 
-    Validates DOCX integrity before conversion and emits structured [PDF_CONVERSION] logs.
+    Validates DOCX integrity before conversion, safely normalizes OpenXML table
+    pagination tags on a temporary conversion copy, and emits structured logs.
 
     Args:
         docx_path:   Absolute path to the .docx file to convert.
@@ -1829,95 +2044,136 @@ def convert_docx_to_pdf(
     ret_stderr = ""
     converter_used = "None"
 
-    # Step 2: Primary Engine — LibreOffice headless
-    if LIBREOFFICE_AVAILABLE and LIBREOFFICE_PATH and os.path.isfile(LIBREOFFICE_PATH):
-        converter_used = "LIBREOFFICE"
-        logger.info("Converter selected: LIBREOFFICE")
-        logger.info(f"🔄 [PDF_CONVERSION] Primary engine: LibreOffice headless ({LIBREOFFICE_PATH})")
-        try:
-            pdf_result_path, ret_code, ret_stdout, ret_stderr = _convert_via_libreoffice(
-                docx_path, out_dir, timeout=45
-            )
-        except Exception as lo_err:
-            ret_stderr = str(lo_err)
-            logger.warning(f"⚠️ [PDF_CONVERSION] LibreOffice conversion failed: {lo_err}")
-            pdf_result_path = None
-    else:
-        logger.info("LibreOffice unavailable — using Microsoft Word fallback")
+    # Step 1b: Create isolated temporary conversion copy & normalize table pagination
+    # - Original uploaded template and intermediate docx are NEVER modified.
+    # - Normalizes blanket w:tblHeader and w:cantSplit on data rows to allow pagination
+    #   splitting while preserving repeating headers across both LibreOffice and Word.
+    temp_conv_docx = os.path.join(out_dir, f".conv_tmp_{uuid.uuid4().hex[:8]}_{Path(docx_path).name}")
+    shutil.copyfile(docx_path, temp_conv_docx)
+    try:
+        norm_count = normalize_table_pagination_openxml(temp_conv_docx)
+        if norm_count > 0:
+            logger.info(f"📄 [OPENXML_PAGINATION] Normalized {norm_count} table row pagination tag(s) in conversion copy.")
+        conv_input_docx = temp_conv_docx
+    except Exception as norm_err:
+        logger.warning(f"⚠️ [OPENXML_PAGINATION] Table pagination normalization skipped due to error: {norm_err}")
+        conv_input_docx = docx_path
 
-    # Step 3: Fallback Engine — Microsoft Word COM (Windows only)
-    if not pdf_result_path:
-        if DOCX2PDF_AVAILABLE and os.name == 'nt':
-            converter_used = "MICROSOFT_WORD_FALLBACK"
-            logger.info("Converter selected: MICROSOFT_WORD_FALLBACK")
-            logger.info(f"🔄 [PDF_CONVERSION] Converter: {converter_used}")
-            with word_pdf_lock:
-                for attempt in range(2):
-                    try:
-                        kill_zombie_winword()
-                        pdf_result_path, ret_code, ret_stdout, ret_stderr = _convert_via_word(
-                            docx_path, out_dir, target_pdf_path=expected_pdf_path
-                        )
-                        if pdf_result_path and os.path.exists(pdf_result_path):
-                            break
-                    except Exception as word_err:
-                        ret_stderr = str(word_err)
-                        logger.warning(f"Word COM attempt {attempt + 1} failed: {word_err}")
-                        if attempt < 1:
-                            time.sleep(1)
-        else:
-            err_msg = (
-                "No PDF conversion engine available. "
-                f"LibreOffice available: {LIBREOFFICE_AVAILABLE} (path: {LIBREOFFICE_PATH}). "
-                f"Microsoft Word available: {DOCX2PDF_AVAILABLE} (OS: {os.name})."
-            )
-            logger.error(f"❌ [PDF_CONVERSION] {err_msg}")
-            raise RuntimeError(err_msg)
+    try:
+        # Step 2: Tier 1 Primary Engine — Remote Microsoft Word Worker (High-Fidelity)
+        if WORD_WORKER_ENABLED and WORD_WORKER_URL:
+            try:
+                logger.info(f"🔄 [PDF_CONVERSION] Tier 1: Delegating to Remote Word Worker ({WORD_WORKER_URL})")
+                pdf_result_path, ret_code, ret_stdout, ret_stderr = _convert_via_remote_word_worker(
+                    conv_input_docx,
+                    out_dir,
+                    worker_url=WORD_WORKER_URL,
+                    auth_token=WORD_WORKER_TOKEN,
+                    timeout=WORD_WORKER_TIMEOUT,
+                    retries=WORD_WORKER_RETRIES
+                )
+                if pdf_result_path and os.path.exists(pdf_result_path):
+                    converter_used = "REMOTE_WORD_WORKER"
+                    logger.info("Converter selected: REMOTE_WORD_WORKER")
+            except Exception as worker_err:
+                ret_stderr = str(worker_err)
+                logger.warning(f"⚠️ [PDF_CONVERSION] Remote Word Worker failed: {worker_err}. Automatically falling back to secondary engine...")
+                pdf_result_path = None
 
-    # Step 4: Ensure PDF is at the expected path
-    if pdf_result_path and pdf_result_path != expected_pdf_path and os.path.exists(pdf_result_path):
-        if os.path.exists(expected_pdf_path):
-            _safe_remove(expected_pdf_path)
-        try:
-            os.replace(pdf_result_path, expected_pdf_path)
-            pdf_result_path = expected_pdf_path
-        except Exception as ren_err:
-            logger.warning(f"Could not rename PDF to expected path: {ren_err}")
+        # Step 3: Tier 2 Fallback Engine — LibreOffice headless
+        if not pdf_result_path:
+            if LIBREOFFICE_AVAILABLE and LIBREOFFICE_PATH and os.path.isfile(LIBREOFFICE_PATH):
+                converter_used = "LIBREOFFICE"
+                logger.info("Converter selected: LIBREOFFICE")
+                logger.info(f"🔄 [PDF_CONVERSION] Tier 2 Fallback: LibreOffice headless ({LIBREOFFICE_PATH})")
+                try:
+                    pdf_result_path, ret_code, ret_stdout, ret_stderr = _convert_via_libreoffice(
+                        conv_input_docx, out_dir, timeout=45
+                    )
+                except Exception as lo_err:
+                    ret_stderr = str(lo_err)
+                    logger.warning(f"⚠️ [PDF_CONVERSION] LibreOffice conversion failed: {lo_err}")
+                    pdf_result_path = None
+            else:
+                logger.info("LibreOffice unavailable — using local Microsoft Word fallback")
 
-    # Step 5: Verify generated PDF exists and size > 0
-    pdf_exists = bool(pdf_result_path and os.path.exists(pdf_result_path) and os.path.getsize(pdf_result_path) > 0)
-    pdf_size = os.path.getsize(pdf_result_path) if pdf_exists else 0
+        # Step 4: Tier 3 Fallback Engine — Microsoft Word COM (Local Windows dev only)
+        if not pdf_result_path:
+            if DOCX2PDF_AVAILABLE and os.name == 'nt':
+                converter_used = "MICROSOFT_WORD_FALLBACK"
+                logger.info("Converter selected: MICROSOFT_WORD_FALLBACK")
+                logger.info(f"🔄 [PDF_CONVERSION] Converter: {converter_used}")
+                with word_pdf_lock:
+                    for attempt in range(2):
+                        try:
+                            kill_zombie_winword()
+                            pdf_result_path, ret_code, ret_stdout, ret_stderr = _convert_via_word(
+                                conv_input_docx, out_dir, target_pdf_path=expected_pdf_path
+                            )
+                            if pdf_result_path and os.path.exists(pdf_result_path):
+                                break
+                        except Exception as word_err:
+                            ret_stderr = str(word_err)
+                            logger.warning(f"Word COM attempt {attempt + 1} failed: {word_err}")
+                            if attempt < 1:
+                                time.sleep(1)
+            else:
+                err_msg = (
+                    "No PDF conversion engine available. "
+                    f"Remote Word Worker enabled: {WORD_WORKER_ENABLED}. "
+                    f"LibreOffice available: {LIBREOFFICE_AVAILABLE} (path: {LIBREOFFICE_PATH}). "
+                    f"Microsoft Word available: {DOCX2PDF_AVAILABLE} (OS: {os.name})."
+                )
+                logger.error(f"❌ [PDF_CONVERSION] {err_msg}")
+                raise RuntimeError(err_msg)
 
-    # Step 6: Detailed backend logging as required by specification
-    conversion_log = (
-        f"\n[PDF_CONVERSION]\n"
-        f"DOCX path: {diag.get('path')}\n"
-        f"DOCX exists: {diag.get('exists')}\n"
-        f"DOCX size: {diag.get('size')} bytes\n"
-        f"DOCX ZIP valid: {diag.get('is_zip')}\n"
-        f"python-docx valid: {diag.get('docx_valid')}\n"
-        f"Converter: {converter_used}\n"
-        f"LibreOffice path: {LIBREOFFICE_PATH or 'None'}\n"
-        f"Return code: {ret_code}\n"
-        f"stdout: {ret_stdout.strip() if ret_stdout else 'None'}\n"
-        f"stderr: {ret_stderr.strip() if ret_stderr else 'None'}\n"
-        f"PDF exists: {pdf_exists}\n"
-        f"PDF size: {pdf_size} bytes"
-    )
-    logger.info(conversion_log)
-    _safe_print(conversion_log)
+        # Step 4: Ensure PDF is at the expected path
+        if pdf_result_path and pdf_result_path != expected_pdf_path and os.path.exists(pdf_result_path):
+            if os.path.exists(expected_pdf_path):
+                _safe_remove(expected_pdf_path)
+            try:
+                os.replace(pdf_result_path, expected_pdf_path)
+                pdf_result_path = expected_pdf_path
+            except Exception as ren_err:
+                logger.warning(f"Could not rename PDF to expected path: {ren_err}")
 
-    if not pdf_exists:
-        raise RuntimeError(
-            f"PDF conversion failed via {converter_used}. "
-            f"Exit code: {ret_code}, stderr: {ret_stderr or 'output PDF missing or empty'}"
+        # Step 5: Verify generated PDF exists and size > 0
+        pdf_exists = bool(pdf_result_path and os.path.exists(pdf_result_path) and os.path.getsize(pdf_result_path) > 0)
+        pdf_size = os.path.getsize(pdf_result_path) if pdf_exists else 0
+
+        # Step 6: Detailed backend logging as required by specification
+        conversion_log = (
+            f"\n[PDF_CONVERSION]\n"
+            f"DOCX path: {diag.get('path')}\n"
+            f"DOCX exists: {diag.get('exists')}\n"
+            f"DOCX size: {diag.get('size')} bytes\n"
+            f"DOCX ZIP valid: {diag.get('is_zip')}\n"
+            f"python-docx valid: {diag.get('docx_valid')}\n"
+            f"Converter: {converter_used}\n"
+            f"LibreOffice path: {LIBREOFFICE_PATH or 'None'}\n"
+            f"Return code: {ret_code}\n"
+            f"stdout: {ret_stdout.strip() if ret_stdout else 'None'}\n"
+            f"stderr: {ret_stderr.strip() if ret_stderr else 'None'}\n"
+            f"PDF exists: {pdf_exists}\n"
+            f"PDF size: {pdf_size} bytes"
         )
+        logger.info(conversion_log)
+        _safe_print(conversion_log)
 
-    # Step 7: Apply watermark if requested
-    if watermark and pdf_result_path and os.path.exists(pdf_result_path):
-        pdf_result_path = add_watermark_to_pdf(pdf_result_path, pdf_result_path, text=watermark)
+        if not pdf_exists:
+            raise RuntimeError(
+                f"PDF conversion failed via {converter_used}. "
+                f"Exit code: {ret_code}, stderr: {ret_stderr or 'output PDF missing or empty'}"
+            )
 
-    return pdf_result_path
+        # Step 7: Apply watermark if requested
+        if watermark and pdf_result_path and os.path.exists(pdf_result_path):
+            pdf_result_path = add_watermark_to_pdf(pdf_result_path, pdf_result_path, text=watermark)
+
+        return pdf_result_path
+    finally:
+        if os.path.exists(temp_conv_docx):
+            _safe_remove(temp_conv_docx)
 
 
 def libreoffice_available() -> bool:

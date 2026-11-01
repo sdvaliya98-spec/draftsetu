@@ -46,7 +46,7 @@ yarn-error.log*
 playwright-report/
 test-results/
 cypress/
-tests/
+/tests/
 playwright.config.js
 cypress.config.js
 
@@ -69,6 +69,12 @@ backend/uploads/*.docx
 backend/backups/
 uploads/
 backups/
+
+# --- Diagnostic & Temporary Conversion Files ---
+LOCAL_DIAGNOSTIC_REPORT.txt
+local_diagnostic/
+.conv_tmp_*
+*.conv_tmp*
 
 # --- Logs & Temporary Files ---
 *.log

@@ -17,7 +17,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     fonts-gargi \
     fonts-noto-core \
     fonts-samyak-gujr \
-    && rm -rf /var/lib/apt/lists/*
+    fonts-lohit-gujr \
+    fonts-crosextra-carlito \
+    fonts-crosextra-caladea \
+    fonts-noto-extra \
+    fontconfig \
+    && rm -rf /var/lib/apt/lists/* \
+    && fc-cache -f -v
 
 # Install Python dependencies
 COPY backend/requirements.txt .
