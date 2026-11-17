@@ -68,22 +68,95 @@ const parseOptionsList = (opts) => {
 };
 
 const getFieldType = (variableName, fallbackType = 'text') => {
-    const lowerName = (variableName || '').toLowerCase();
+    const raw = String(variableName || '').trim();
+    const lowerName = raw.toLowerCase();
 
-    // If a specific custom type is configured (like 'hybrid-dropdown', 'select', 'dropdown', 'number', 'textarea'), respect it
+    // 1. If an explicit custom type other than 'text' is configured (e.g. 'hybrid-dropdown', 'select', 'dropdown', 'number', 'textarea'), respect it
     if (fallbackType && fallbackType !== 'text') {
         return fallbackType;
     }
 
-    if (lowerName === 'extra_paragraphs_text' || lowerName === 'para.text') {
-        return 'textarea';
-    }
-
-    if (lowerName.includes('date') || lowerName.includes('dob')) {
+    // 2. Strict Date field detection
+    if (lowerName.includes('date') || lowerName.includes('dob') || lowerName.includes('તારીખ')) {
         return 'date';
     }
 
-    if (lowerName.includes('address')) {
+    // 3. Short single-line field protection (Requirement 1):
+    // Name, Age, PAN, Aadhaar, Mobile, Survey Number, Khata Number MUST remain single-line inputs
+    const isShortField = (
+        lowerName === 'name' || lowerName.endsWith('_name') || lowerName.includes('name_') || lowerName.includes('witness') ||
+        lowerName === 'age' || lowerName.endsWith('_age') || lowerName.includes('age_') ||
+        lowerName === 'pan' || lowerName.endsWith('_pan') || lowerName.includes('pan_') || lowerName.includes('pan_no') ||
+        lowerName.includes('aadhaar') || lowerName.includes('aadhar') || lowerName.includes('uid') ||
+        lowerName.includes('mobile') || lowerName.includes('phone') || lowerName.includes('contact') ||
+        lowerName.includes('survey') || lowerName.includes('block_no') || lowerName.includes('plot_no') ||
+        lowerName.includes('khata') || lowerName.includes('account_no') || lowerName.includes('khatano') ||
+        lowerName.includes('pincode') || lowerName.includes('pin_code') ||
+        lowerName === 'email' || lowerName.endsWith('_email') ||
+        lowerName.includes('cheque_no') || lowerName.includes('dd_no') || lowerName.includes('ifsc')
+    );
+
+    if (isShortField) {
+        return 'text';
+    }
+
+    // 4. Appropriate Multi-line Textareas (Requirement 2):
+    // Full Address
+    const isAddressField = (
+        lowerName.includes('address') ||
+        lowerName.includes('સરનામું') ||
+        lowerName.includes('સરનામુ')
+    );
+
+    // Property Boundaries (East, West, North, South)
+    const isBoundaryField = (
+        lowerName.includes('boundary') ||
+        lowerName.includes('boundaries') ||
+        lowerName.includes('east_') || lowerName.includes('_east') || lowerName === 'east' ||
+        lowerName.includes('west_') || lowerName.includes('_west') || lowerName === 'west' ||
+        lowerName.includes('north_') || lowerName.includes('_north') || lowerName === 'north' ||
+        lowerName.includes('south_') || lowerName.includes('_south') || lowerName === 'south' ||
+        lowerName.includes('દિશા') || lowerName.includes('સીમા') || lowerName.includes('ચતુર્દિશા')
+    );
+
+    // Land / Property Description
+    const isDescriptionField = (
+        lowerName.includes('description') ||
+        lowerName.includes('narrative') ||
+        lowerName.includes('વર્ણન') ||
+        lowerName.includes('વિગત') ||
+        (lowerName.includes('property') && !lowerName.includes('type')) ||
+        (lowerName.includes('land') && !lowerName.includes('type') && !lowerName.includes('area') && !lowerName.includes('assessment'))
+    );
+
+    // Consideration / Payment Details
+    const isConsiderationOrPaymentField = (
+        lowerName.includes('consideration') ||
+        lowerName.includes('payment_details') ||
+        lowerName.includes('payment_terms') ||
+        lowerName.includes('અવેજ') ||
+        lowerName.includes('ચુકવણી')
+    );
+
+    // Legal Descriptions, Remarks, Notes, Clauses and other narrative fields
+    const isRemarksOrNotesField = (
+        lowerName === 'text' ||
+        lowerName === 'paragraph' ||
+        lowerName.includes('paragraph') ||
+        lowerName.includes('clause') ||
+        lowerName.includes('remark') ||
+        lowerName.includes('note') ||
+        lowerName.includes('condition') ||
+        lowerName.includes('extra_paragraphs') ||
+        lowerName === 'para.text' ||
+        lowerName === 'extra_paragraphs_text' ||
+        lowerName.includes('legal_') || lowerName.includes('_legal') ||
+        lowerName.includes('pedhinamu') || lowerName.includes('warisdar') ||
+        lowerName.includes('શરત') ||
+        lowerName.includes('નોંધ')
+    );
+
+    if (isAddressField || isBoundaryField || isDescriptionField || isConsiderationOrPaymentField || isRemarksOrNotesField) {
         return 'textarea';
     }
 
@@ -464,6 +537,275 @@ const resetInactiveBranchData = (currentData, fieldName, newVal, tpl) => {
     return nextData;
 };
 
+const EXTRA_FIELD_LABELS = {
+    sr_no: 'ક્રમ નં. (Sr. No.)',
+    no: 'નંબર (No.)',
+    full_name: 'પૂરું નામ (Full Name)',
+    applicant_name: 'અરજદારનું નામ (Applicant Name)',
+    applicant_age: 'અરજદારની ઉંમર (Age)',
+    applicant_occupation: 'અરજદારનો વ્યવસાય (Occupation)',
+    applicant_address: 'અરજદારનું સરનામું (Address)',
+    applicant_address_1: 'અરજદારનું સરનામું - ૧ (Address Line 1)',
+    applicant_address_2: 'અરજદારનું સરનામું - ૨ (Address Line 2)',
+    applicant_death_person: 'મૃતક સાથેનો સંબંધ (Relation with Deceased)',
+    deceased_name: 'મૃતકનું નામ (Deceased Name)',
+    deceased_person_name: 'મૃતકનું નામ (Deceased Person Name)',
+    buyer_name: 'ખરીદનારનું નામ (Buyer Name)',
+    seller_name: 'વેચનારનું નામ (Seller Name)',
+    attorney_name: 'મુખત્યારનું નામ (Attorney Name)',
+    donor_name: 'દાતાનું નામ (Donor Name)',
+    donee_name: 'દાન લેનારનું નામ (Donee Name)',
+    lessor_name: 'ભાડે આપનારનું નામ (Lessor / Owner)',
+    lessee_name: 'ભાડુઆતનું નામ (Lessee / Tenant)',
+    landlord_name: 'મકાન/જમીન માલિકનું નામ (Landlord Name)',
+    tenant_name: 'ભાડુઆતનું નામ (Tenant Name)',
+    witness_name: 'સાક્ષીનું નામ (Witness Name)',
+    partner_name: 'ભાગીદારનું નામ (Partner Name)',
+    executant_name: 'લખી આપનારનું નામ (Executant)',
+    claimant_name: 'લખી લેનારનું નામ (Claimant)',
+    deponent_name: 'સોગંદ લેનારનું નામ (Deponent)',
+    heir_name: 'વારસદારનું નામ (Heir Name)',
+    beneficiary_name: 'લાભાર્થીનું નામ (Beneficiary Name)',
+    member_name: 'સભ્યનું નામ (Member Name)',
+    father_name: 'પિતાનું નામ (Father Name)',
+    husband_name: 'પતિનું નામ (Husband Name)',
+    spouse_name: 'પતિ/પત્નીનું નામ (Spouse Name)',
+    mother_name: 'માતાનું નામ (Mother Name)',
+    son_of: 'પુત્ર / પુત્રી (Son / Daughter of)',
+    wife_of: 'પત્ની (Wife of)',
+    age: 'ઉંમર (Age)',
+    dob: 'જન્મ તારીખ (Date of Birth)',
+    birth_date: 'જન્મ તારીખ (Birth Date)',
+    gender: 'જાતિ / લિંગ (Gender)',
+    religion: 'ધર્મ (Religion)',
+    caste: 'જ્ઞાતિ (Caste)',
+    occupation: 'વ્યવસાય / ધંધો (Occupation)',
+    relation: 'સંબંધ (Relation)',
+    relationship: 'સંબંધ (Relationship)',
+    status: 'સ્થિતિ (Status)',
+    marital_status: 'વૈવાહિક સ્થિતિ (Marital Status)',
+    nationality: 'રાષ્ટ્રીયતા (Nationality)',
+    city: 'શહેર (City)',
+    pincode: 'પિન કોડ (Pincode)',
+    pin_code: 'પિન કોડ (Pin Code)',
+    state: 'રાજ્ય (State)',
+    district: 'જિલ્લો (District)',
+    taluka: 'તાલુકો (Taluka)',
+    sub_district: 'પેટા-જિલ્લો / તાલુકો (Sub-District)',
+    village: 'ગામ / મોજે (Village)',
+    village_name: 'ગામનું નામ (Village Name)',
+    moje: 'મોજે (Moje / Village)',
+    survey_no: 'સર્વે નંબર (Survey No.)',
+    new_survey_no: 'નવો સર્વે નંબર (New Survey No.)',
+    old_survey_no: 'જૂનો સર્વે નંબર (Old Survey No.)',
+    block_no: 'બ્લોક નંબર (Block No.)',
+    city_survey_no: 'સિટી સર્વે નં. (City Survey No.)',
+    khata_no: 'ખાતા નંબર (Khata No.)',
+    tp_no: 'ટી.પી. નંબર (T.P. No.)',
+    fp_no: 'એફ.પી. નંબર (F.P. No.)',
+    plot_no: 'પ્લોટ નંબર (Plot No.)',
+    flat_no: 'ફ્લેટ નંબર (Flat No.)',
+    shop_no: 'દુકાન નંબર (Shop No.)',
+    property_no: 'મિલકત નંબર (Property No.)',
+    ward_no: 'વોર્ડ નંબર (Ward No.)',
+    area: 'ક્ષેત્રફળ (Area)',
+    land_area: 'જમીનનું ક્ષેત્રફળ (Land Area)',
+    land_assessment: 'આકાર / મહેસૂલ (Land Assessment)',
+    land_type: 'જમીનનો પ્રકાર (Land Type)',
+    aakar: 'આકાર (Assessment)',
+    east: 'પૂર્વ દિશા (East)',
+    west: 'પશ્ચિમ દિશા (West)',
+    north: 'ઉત્તર દિશા (North)',
+    south: 'દક્ષિણ દિશા (South)',
+    east_boundary: 'પૂર્વ સીમા (East Boundary)',
+    west_boundary: 'પશ્ચિમ સીમા (West Boundary)',
+    north_boundary: 'ઉત્તર સીમા (North Boundary)',
+    south_boundary: 'દક્ષિણ સીમા (South Boundary)',
+    pan_no: 'PAN નંબર (PAN No.)',
+    pan_number: 'PAN નંબર (PAN Number)',
+    aadhar: 'આધાર નંબર (Aadhaar No.)',
+    aadhaar_no: 'આધાર નંબર (Aadhaar No.)',
+    aadhar_no: 'આધાર નંબર (Aadhaar No.)',
+    mobile_no: 'મોબાઇલ નંબર (Mobile No.)',
+    contact_no: 'સંપર્ક નંબર (Contact No.)',
+    email: 'ઈમેલ (Email)',
+    id_proof: 'ઓળખ પુરાવો (ID Proof)',
+    total_amount: 'કુલ રકમ ₹ (Total Amount)',
+    amount_in_words: 'રકમ શબ્દોમાં (Amount in Words)',
+    total_amount_words: 'કુલ રકમ શબ્દોમાં (Total Amount in Words)',
+    consideration_amount: 'અવેજની રકમ ₹ (Consideration Amount)',
+    sale_amount: 'વેચાણ કિંમત ₹ (Sale Price)',
+    rent_amount: 'માસિક ભાડું ₹ (Monthly Rent)',
+    monthly_rent: 'માસિક ભાડું ₹ (Monthly Rent)',
+    deposit_amount: 'ડિપોઝિટ રકમ ₹ (Deposit Amount)',
+    security_deposit: 'સિક્યોરિટી ડિપોઝિટ ₹ (Security Deposit)',
+    advance_amount: 'અગાઉથી આપેલ રકમ ₹ (Advance Amount)',
+    balance_amount: 'બાકી રકમ ₹ (Balance Amount)',
+    token_amount: 'બાનાની રકમ ₹ (Token / Earnest Money)',
+    stamp_duty: 'સ્ટેમ્પ ડ્યુટી ₹ (Stamp Duty)',
+    registration_fee: 'રજીસ્ટ્રેશન ફી ₹ (Registration Fee)',
+    jantri_value: 'જંત્રી મૂલ્ય ₹ (Jantri Value)',
+    market_value: 'બજાર કિંમત ₹ (Market Value)',
+    share: 'હિસ્સો / ભાગ (Share)',
+    share_percentage: 'હિસ્સાની ટકાવારી (%)',
+    document_date: 'દસ્તાવેજની તારીખ (Document Date)',
+    execution_date: 'કબૂલાત/સહીની તારીખ (Execution Date)',
+    agreement_date: 'કરારની તારીખ (Agreement Date)',
+    registration_date: 'નોંધણી તારીખ (Registration Date)',
+    death_date: 'મૃત્યુ તારીખ (Death Date)',
+    death_place: 'મૃત્યુ સ્થળ (Place of Death)',
+    start_date: 'શરૂઆતની તારીખ (Start Date)',
+    end_date: 'અંતિમ તારીખ (End Date)',
+    lease_start_date: 'ભાડા કરાર શરૂ તારીખ (Lease Start Date)',
+    lease_end_date: 'ભાડા કરાર અંતિમ તારીખ (Lease End Date)',
+    today_date: 'આજની તારીખ (Date)',
+    period: 'સમયગાળો (Period)',
+    duration: 'મુદત / સમયગાળો (Duration)',
+    tenure: 'કરારની મુદત (Tenure)',
+    place: 'સ્થળ (Place)',
+    office_name: 'કચેરીનું નામ (Office Name)',
+    sub_registrar_office: 'સબ-રજીસ્ટ્રાર કચેરી (Sub-Registrar Office)',
+    registration_number: 'નોંધણી નંબર (Registration No.)',
+    reg_no: 'રજી. નંબર (Reg. No.)',
+    index_2_no: 'ઇન્ડેક્સ-૨ નંબર (Index-2 No.)',
+    cheque_no: 'ચેક નંબર (Cheque No.)',
+    bank_name: 'બેંકનું નામ (Bank Name)',
+    branch_name: 'શાખાનું નામ (Branch Name)',
+    ifsc_code: 'IFSC કોડ',
+    payment_mode: 'ચુકવણીનો પ્રકાર (Payment Mode)',
+    purpose: 'હેતુ / કારણ (Purpose)',
+    reason: 'કારણ (Reason)',
+    remarks: 'નોંધ / વિશેષ વિગત (Remarks)',
+    note: 'નોંધ (Note)',
+    notes: 'નોંધો (Notes)',
+    description: 'વર્ણન (Description)',
+    details: 'વિગતો (Details)',
+    conditions: 'શરતો (Conditions)',
+    extra_paragraphs: 'વધારાના ફકરા / વિગતો (Extra Paragraphs)',
+    permanent_address: 'કાયમી સરનામું (Permanent Address)',
+    present_address: 'હાલનું સરનામું (Present Address)',
+    property_address: 'મિલકતનું સરનામું (Property Address)'
+};
+Object.assign(REPEATER_FIELD_LABELS, EXTRA_FIELD_LABELS);
+
+const toReadableEnglishTitle = (rawKey) => {
+    if (!rawKey) return '';
+    return String(rawKey)
+        .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+        .replace(/_/g, ' ')
+        .trim()
+        .replace(/\b\w/g, (c) => c.toUpperCase());
+};
+
+const getHumanFieldLabel = (varName, fieldConfig = {}) => {
+    const rawKey = String(varName || '').trim();
+    const cfgLabel = fieldConfig && typeof fieldConfig === 'object' ? String(fieldConfig.label || '').trim() : '';
+    const hasGujaratiChars = (txt) => /[\u0A80-\u0AFF]/.test(txt || '');
+    const isRawCfgLabel = !cfgLabel
+        || cfgLabel.toLowerCase() === rawKey.toLowerCase()
+        || /^[A-Z0-9_ ]+$/.test(cfgLabel);
+    if (cfgLabel && !isRawCfgLabel && hasGujaratiChars(cfgLabel)) {
+        return cfgLabel;
+    }
+
+    const lower = rawKey.toLowerCase();
+    if (REPEATER_FIELD_LABELS[lower]) {
+        return REPEATER_FIELD_LABELS[lower];
+    }
+    if (cfgLabel && !isRawCfgLabel) {
+        const cfgAsKey = cfgLabel.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+        if (REPEATER_FIELD_LABELS[cfgAsKey]) {
+            return REPEATER_FIELD_LABELS[cfgAsKey];
+        }
+    }
+
+    // Smart suffix rules for compound variable keys (e.g. second_party_mobile, land_survey_no)
+    const suffixMap = [
+        ['_name', 'નામ'],
+        ['_address', 'સરનામું'],
+        ['_age', 'ઉંમર'],
+        ['_date', 'તારીખ'],
+        ['_mobile', 'મોબાઇલ નં.'],
+        ['_phone', 'ફોન નં.'],
+        ['_pan', 'PAN નંબર'],
+        ['_aadhaar', 'આધાર નંબર'],
+        ['_aadhar', 'આધાર નંબર'],
+        ['_amount_words', 'રકમ શબ્દોમાં'],
+        ['_amount', 'રકમ ₹'],
+        ['_village', 'ગામ'],
+        ['_taluka', 'તાલુકો'],
+        ['_district', 'જિલ્લો'],
+        ['_city', 'શહેર'],
+        ['_pincode', 'પિન કોડ'],
+        ['_area', 'ક્ષેત્રફળ'],
+        ['_share', 'હિસ્સો'],
+        ['_relation', 'સંબંધ'],
+        ['_occupation', 'વ્યવસાય'],
+        ['_remarks', 'નોંધ'],
+        ['_number', 'નંબર'],
+        ['_no', 'નંબર']
+    ];
+    for (const [suffix, guWord] of suffixMap) {
+        if (lower.endsWith(suffix)) {
+            const prefixRaw = rawKey.slice(0, rawKey.length - suffix.length);
+            const prefixTitle = toReadableEnglishTitle(prefixRaw);
+            return prefixTitle ? `${prefixTitle} — ${guWord}` : guWord;
+        }
+    }
+
+    if (cfgLabel && !isRawCfgLabel) {
+        return cfgLabel;
+    }
+    return toReadableEnglishTitle(rawKey) || rawKey;
+};
+
+const getFieldPlaceholder = (varName, humanLabel = '', fieldType = 'text') => {
+    const lower = String(varName || '').toLowerCase();
+    if (fieldType === 'date' || lower.includes('date') || lower.includes('તારીખ')) {
+        return 'DD/MM/YYYY';
+    }
+    if (lower === 'pan' || lower.endsWith('_pan') || lower.includes('pan_no')) {
+        return 'દા.ત. ABCDE1234F (પાન નંબર)';
+    }
+    if (lower.includes('aadhaar') || lower.includes('aadhar')) {
+        return 'દા.ત. 1234 5678 9012 (આધાર નંબર)';
+    }
+    if (lower.includes('mobile') || lower.includes('phone') || lower.includes('contact')) {
+        return 'દા.ત. 9876543210 (૧૦ અંકનો મોબાઇલ નંબર)';
+    }
+    if (lower.includes('survey')) {
+        return 'દા.ત. 125/2 (સર્વે નંબર)';
+    }
+    if (lower.includes('khata') || lower.includes('account_no')) {
+        return 'દા.ત. 458 (ખાતા નંબર)';
+    }
+    if (lower.includes('pincode') || lower.includes('pin_code')) {
+        return 'દા.ત. 380001 (૬ અંકનો પિન કોડ)';
+    }
+    if (lower.includes('email')) {
+        return 'example@domain.com';
+    }
+    if (fieldType === 'textarea') {
+        if (lower.includes('address') || lower.includes('સરનામું')) {
+            return 'સંપૂર્ણ સરનામું દાખલ કરો (દા.ત. મકાન નં., સોસાયટી, ગામ/શહેર, જિલ્લો, પિન કોડ)...';
+        }
+        if (lower.includes('boundary') || lower.includes('દિશા') || lower.includes('સીમા') || lower.includes('east') || lower.includes('west') || lower.includes('north') || lower.includes('south')) {
+            return 'ચતુર્દિશા / સીમા વિગત દાખલ કરો (દા.ત. પૂર્વે રસ્તો, પશ્ચિમે ખેડૂતની જમીન)...';
+        }
+        if (lower.includes('property') || lower.includes('land') || lower.includes('description') || lower.includes('વર્ણન')) {
+            return 'મિલકત / જમીનનું સંપૂર્ણ કાનૂની વર્ણન અહીં દાખલ કરો...';
+        }
+        if (lower.includes('consideration') || lower.includes('payment') || lower.includes('અવેજ') || lower.includes('ચુકવણી')) {
+            return 'કુલ અવેજ / ચુકવણીની વિગતો, ચેક નં., બેંકનું નામ અને શરતો...';
+        }
+        if (lower.includes('remark') || lower.includes('note') || lower.includes('condition') || lower.includes('શરત') || lower.includes('નોંધ')) {
+            return 'વિશેષ નોંધ, શરતો અથવા કાનૂની વિગતો અહીં લખો...';
+        }
+    }
+    const cleanLabel = String(humanLabel || getHumanFieldLabel(varName)).replace(/\s*\([^)]*\)\s*$/, '').trim();
+    return cleanLabel ? `${cleanLabel} દાખલ કરો...` : 'વિગત દાખલ કરો...';
+};
+
 // Global backward compatibility
 if (typeof window !== 'undefined') {
     window.processFieldValue = processFieldValue;
@@ -473,6 +815,8 @@ if (typeof window !== 'undefined') {
     window.isValidRealDate = isValidRealDate;
     window.REPEATER_TITLES = REPEATER_TITLES;
     window.REPEATER_FIELD_LABELS = REPEATER_FIELD_LABELS;
+    window.getHumanFieldLabel = getHumanFieldLabel;
+    window.getFieldPlaceholder = getFieldPlaceholder;
     window.getRepeaterTitle = getRepeaterTitle;
     window.parseOptionsList = parseOptionsList;
     window.sanitizeTemplatePayload = sanitizeTemplatePayload;
@@ -487,6 +831,8 @@ export {
     isValidRealDate,
     REPEATER_TITLES,
     REPEATER_FIELD_LABELS,
+    getHumanFieldLabel,
+    getFieldPlaceholder,
     getRepeaterTitle,
     parseOptionsList,
     sanitizeTemplatePayload,

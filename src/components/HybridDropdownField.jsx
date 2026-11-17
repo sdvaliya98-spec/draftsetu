@@ -49,7 +49,10 @@ const HybridDropdownField = ({
     if (label) {
         return (
             <div className="mb-4">
-                <label className="block text-sm font-semibold text-gray-700 mb-1">
+                <label
+                    htmlFor={variable ? `field-${variable}` : undefined}
+                    className="block text-sm font-semibold text-gray-700 mb-1"
+                >
                     {label}
                     {required && <span className="text-red-500 ml-1 font-bold">*</span>}
                 </label>

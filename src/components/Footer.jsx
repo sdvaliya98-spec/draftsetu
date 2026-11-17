@@ -34,10 +34,10 @@ const Footer = ({ onNavigate }) => {
                         </div>
                         <span className="font-black text-white text-lg tracking-wider font-outfit">DraftSetu</span>
                     </div>
-                    <p className="text-xs leading-relaxed font-semibold text-slate-400">
+                    <p className="text-xs leading-relaxed font-semibold text-slate-300">
                         Professional Legal Document Automation Platform. Automating complex drafting workflows with standardized blueprints.
                     </p>
-                    <p className="text-[11px] text-slate-500 font-medium font-gujarati">
+                    <p className="text-xs text-slate-300 font-medium font-gujarati">
                         કાનૂની દસ્તાવેજ ડ્રાફ્ટિંગ અને બ્લુપ્રિન્ટ ઓટોમેશન પ્લેટફોર્મ.
                     </p>
                 </div>
@@ -138,17 +138,17 @@ const Footer = ({ onNavigate }) => {
                 {/* Col 4: Disclaimer & Notice */}
                 <div className="space-y-3">
                     <h4 className="font-black text-white text-xs uppercase tracking-wider mb-4 border-b border-slate-800 pb-2 font-sans">Legal Disclaimer</h4>
-                    <p className="text-[10px] leading-relaxed text-slate-400 font-medium">
+                    <p className="text-xs leading-relaxed text-slate-300 font-medium">
                         DraftSetu is a technology platform providing document drafting automation tools. Generated documents are draft blueprints and do not constitute formal legal advice. Final execution is subject to appropriate stamp duty, verification, and legal registration.
                     </p>
-                    <p className="text-[9px] leading-relaxed text-slate-500 font-gujarati">
+                    <p className="text-xs leading-relaxed text-slate-300 font-gujarati">
                         ડ્રાફ્ટસેતુ એક ટેકનોલોજી પ્લેટફોર્મ છે જે દસ્તાવેજ ઓટોમેશન સહાય પૂરી પાડે છે અને કાનૂની સલાહ આપતું નથી.
                     </p>
                 </div>
             </div>
 
             {/* Bottom copyright line */}
-            <div className="max-w-7xl mx-auto px-4 md:px-6 pt-8 mt-8 border-t border-slate-800/80 flex flex-col sm:flex-row items-center justify-between text-[11px] text-slate-500 gap-4">
+            <div className="max-w-7xl mx-auto px-4 md:px-6 pt-8 mt-8 border-t border-slate-800/80 flex flex-col sm:flex-row items-center justify-between text-xs text-slate-400 gap-4">
                 <div>
                     &copy; {new Date().getFullYear()} DraftSetu. All rights reserved.
                 </div>

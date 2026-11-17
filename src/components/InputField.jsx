@@ -365,6 +365,82 @@ const DateInputField = ({ value, onChange, disabled, borderClass, placeholder = 
     );
 };
 
+const getInitialRows = (variableName) => {
+    const lower = (variableName || '').toLowerCase();
+    // Narrative and legal clauses: 5 lines
+    if (
+        lower.includes('extra_paragraphs') ||
+        lower.includes('para.text') ||
+        lower.includes('legal_description') ||
+        lower.includes('property_description') ||
+        lower.includes('land_description') ||
+        lower.includes('consideration') ||
+        lower.includes('payment_details') ||
+        lower.includes('payment_terms') ||
+        lower.includes('pedhinamu') ||
+        lower.includes('warisdar') ||
+        lower.includes('વર્ણન')
+    ) {
+        return 5;
+    }
+    // Addresses, boundaries, notes, remarks: 3 lines
+    return 3;
+};
+
+const AutoGrowingTextarea = ({
+    id,
+    name,
+    variable,
+    value,
+    onChange,
+    onFocus,
+    placeholder,
+    disabled,
+    borderClass,
+    initialRows = 3
+}) => {
+    const textareaRef = useRef(null);
+
+    const adjustHeight = useCallback(() => {
+        const el = textareaRef.current;
+        if (!el) return;
+        el.style.height = 'auto';
+        // Base line height is ~22px, padding is 16px (py-2) -> approx 82px for 3 rows, 126px for 5 rows
+        const minH = (initialRows * 22) + 16;
+        const targetH = Math.max(el.scrollHeight, minH);
+        el.style.height = `${targetH}px`;
+    }, [initialRows]);
+
+    useEffect(() => {
+        adjustHeight();
+    }, [value, adjustHeight]);
+
+    useEffect(() => {
+        window.addEventListener('resize', adjustHeight);
+        return () => window.removeEventListener('resize', adjustHeight);
+    }, [adjustHeight]);
+
+    return (
+        <textarea
+            ref={textareaRef}
+            id={id}
+            name={name}
+            data-field-key={variable}
+            value={value || ''}
+            onChange={(e) => {
+                onChange(e.target.value);
+                adjustHeight();
+            }}
+            onFocus={onFocus}
+            placeholder={placeholder}
+            disabled={disabled}
+            rows={initialRows}
+            className={`w-full px-3 py-2 border rounded-lg text-sm leading-relaxed text-slate-800 focus:outline-none custom-scrollbar transition-[height] duration-75 resize-y font-sans ${borderClass} ${disabled ? 'bg-gray-100 text-gray-500 cursor-not-allowed' : 'bg-white'}`}
+            style={{ minHeight: `${(initialRows * 22) + 16}px` }}
+        />
+    );
+};
+
 const InputField = ({ label, value, onChange, type = "text", placeholder = "", disabled = false, options = [], error = null, required = false, variable = "", path = "" }) => {
     const borderClass = error 
         ? "border-red-300 focus:border-red-500 focus:ring-red-500 focus:ring-1" 
@@ -383,34 +459,38 @@ const InputField = ({ label, value, onChange, type = "text", placeholder = "", d
 
     return (
         <div className="mb-4">
-            <label className="flex items-center justify-between text-sm font-semibold text-gray-700 mb-1">
-                <span>
+            <div className="flex items-center justify-between gap-2 mb-1">
+                <label
+                    htmlFor={variable ? `field-${variable}` : undefined}
+                    className="block text-sm font-semibold text-gray-700"
+                >
                     {label}
                     {required && <span className="text-red-500 ml-1 font-bold">*</span>}
-                </span>
+                </label>
                 {focusPath && (
                     <button
                         type="button"
                         onClick={triggerFocus}
-                        title="View in Document"
-                        className="text-[10px] text-blue-600 hover:text-blue-800 flex items-center gap-1 font-bold font-sans transition-colors active:scale-95"
+                        title="દસ્તાવેજમાં જુઓ (View in Document)"
+                        aria-label="દસ્તાવેજમાં જુઓ (View in Document)"
+                        className="text-xs text-blue-600 hover:text-blue-800 flex items-center gap-1 font-bold font-sans transition-colors active:scale-95 min-h-[32px] px-1.5 rounded hover:bg-blue-50 shrink-0"
                     >
-                        👁 <span className="underline">View in Document</span>
+                        👁 <span className="underline">દસ્તાવેજમાં જુઓ</span>
                     </button>
                 )}
-            </label>
+            </div>
             {type === "textarea" ? (
-                <textarea
+                <AutoGrowingTextarea
                     id={`field-${variable}`}
                     name={variable}
-                    data-field-key={variable}
+                    variable={variable}
                     value={value}
-                    onChange={e => onChange(e.target.value)}
+                    onChange={onChange}
                     onFocus={triggerFocus}
                     placeholder={placeholder}
                     disabled={disabled}
-                    rows={(lowerVar === 'extra_paragraphs_text' || lowerVar === 'para.text') ? 6 : 3}
-                    className={`w-full px-3 py-2 border rounded focus:outline-none custom-scrollbar resize-y ${borderClass} ${disabled ? 'bg-gray-100 text-gray-500 cursor-not-allowed' : ''}`}
+                    borderClass={borderClass}
+                    initialRows={getInitialRows(variable)}
                 />
             ) : (type === "select" || type === "dropdown") ? (
                 <select
@@ -423,7 +503,7 @@ const InputField = ({ label, value, onChange, type = "text", placeholder = "", d
                     disabled={disabled}
                     className={`w-full px-3 py-2 border rounded bg-white focus:outline-none ${borderClass} ${disabled ? 'bg-gray-100 text-gray-500 cursor-not-allowed' : ''}`}
                 >
-                    <option value="">Select {label}...</option>
+                    <option value="">-- પસંદ કરો: {label} (Select) --</option>
                     {(window.parseOptionsList ? window.parseOptionsList(options) : options).map((opt, i) => (
                         <option key={i} value={opt}>{opt}</option>
                     ))}

@@ -575,7 +575,7 @@ const StaticPageView = ({ slug, onNavigate }) => {
                             "name": "શું અહીં તૈયાર કરેલા દસ્તાવેજો કાનૂની રીતે માન્ય છે?",
                             "acceptedAnswer": {
                                 "@type": "Answer",
-                                "text": "DraftSetu તમને પ્રમાણિત કાનૂની ડ્રાફ્ટ્સ તૈયાર કરી આપે છે. તેને પૂર્ણ કાનૂની માન્યતા આપવા માટે સબ-રજીસ્ટ્રાર કચેરીએ નોધણી કરાવવી અને સ્ટેમ્પ ડ્યુટી ભરવી અનિવાર્ય છે."
+                                "text": "DraftSetu તમને પ્રમાણિત કાનૂની ડ્રાફ્ટ્સ તૈયાર કરી આપે છે. તેને પૂર્ણ કાનૂની માન્યતા આપવા માટે સબ-રજીસ્ટ્રાર કચેરીએ નોંધણી કરાવવી અને સ્ટેમ્પ ડ્યુટી ભરવી અનિવાર્ય છે."
                             }
                         }
                     ]
@@ -651,20 +651,74 @@ const StaticPageView = ({ slug, onNavigate }) => {
                         title: 'DraftSetu – Document Creation User Manual (દસ્તાવેજ નિર્માણ માર્ગદર્શિકા)',
                         content: `
                             <div class="space-y-6">
-                                <p class="text-slate-700 text-sm md:text-base leading-relaxed">
-                                    DraftSetu પ્લેટફોર્મ પર લોગિનથી લઈને દસ્તાવેજ પસંદગી, ડેટા એન્ટ્રી, લાઈવ પ્રિવ્યૂ, વોટરમાર્ક્ડ પીડીએફ વેરિફિકેશન, ક્રેડિટ્સ અને ફાઇનલ અધિકૃત DOCX/PDF ડાઉનલોડ સુધીની સંપૂર્ણ માર્ગદર્શિકા નીચે ઉપલબ્ધ છે.
+                                <p class="text-slate-700 text-sm md:text-base leading-relaxed font-medium">
+                                    DraftSetu પ્લેટફોર્મ પર લોગિનથી લઈને દસ્તાવેજ પસંદગી, ગુજરાતી/અંગ્રેજી ડેટા એન્ટ્રી, લાઈવ પ્રિવ્યૂ, વોટરમાર્ક્ડ પીડીએફ વેરિફિકેશન, ક્રેડિટ્સ અને ફાઇનલ અધિકૃત DOCX/PDF ડાઉનલોડ સુધીની સંપૂર્ણ માર્ગદર્શિકા નીચે ઉપલબ્ધ છે.
                                 </p>
-                                <div class="flex flex-wrap gap-4 pt-2">
-                                    <a href="/docs/DraftSetu_Document_Creation_User_Manual_Gujarati.pdf" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-2 px-6 py-3 bg-blue-900 hover:bg-blue-800 text-white rounded-xl text-xs font-black uppercase tracking-wider shadow-md transition active:scale-95 no-underline">
-                                        <span>📄 View / Open PDF in New Tab</span>
-                                    </a>
-                                    <a href="/docs/DraftSetu_Document_Creation_User_Manual_Gujarati.pdf" download="DraftSetu_Document_Creation_User_Manual_Gujarati.pdf" class="inline-flex items-center gap-2 px-6 py-3 bg-emerald-700 hover:bg-emerald-600 text-white rounded-xl text-xs font-black uppercase tracking-wider shadow-md transition active:scale-95 no-underline">
-                                        <span>📥 Download User Manual (PDF)</span>
-                                    </a>
+
+                                <!-- PDF Download & Open Action Box -->
+                                <div class="bg-blue-50/80 border border-blue-200 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                                    <div>
+                                        <h2 class="text-sm sm:text-base font-black text-blue-900">📘 સંપૂર્ણ ગુજરાતી યુઝર મેન્યુઅલ (PDF Manual)</h2>
+                                        <p class="text-xs text-slate-600 mt-1">ઓફલાઈન વાંચન અને પ્રિન્ટ માટે સંપૂર્ણ PDF માર્ગદર્શિકા ડાઉનલોડ કરો અથવા નવી ટૅબમાં ખોલો.</p>
+                                    </div>
+                                    <div class="flex flex-wrap gap-3 shrink-0">
+                                        <a href="/docs/DraftSetu_Document_Creation_User_Manual_Gujarati.pdf" target="_blank" rel="noopener noreferrer" class="inline-flex items-center justify-center gap-2 px-5 py-3 min-h-[44px] bg-blue-900 hover:bg-blue-800 text-white rounded-xl text-xs font-black tracking-wide shadow-md transition active:scale-95 no-underline">
+                                            <span>📄 PDF નવી ટૅબમાં ખોલો (Open PDF)</span>
+                                        </a>
+                                        <a href="/docs/DraftSetu_Document_Creation_User_Manual_Gujarati.pdf" download="DraftSetu_Document_Creation_User_Manual_Gujarati.pdf" class="inline-flex items-center justify-center gap-2 px-5 py-3 min-h-[44px] bg-emerald-700 hover:bg-emerald-600 text-white rounded-xl text-xs font-black tracking-wide shadow-md transition active:scale-95 no-underline">
+                                            <span>📥 PDF ડાઉનલોડ કરો (Download PDF)</span>
+                                        </a>
+                                    </div>
                                 </div>
-                                <div class="mt-6 border border-slate-200 rounded-2xl overflow-hidden shadow-inner bg-slate-100">
-                                    <iframe src="/docs/DraftSetu_Document_Creation_User_Manual_Gujarati.pdf" class="w-full h-[700px] border-0" title="DraftSetu User Manual"></iframe>
+
+                                <!-- Gujarati Quick-Start Guide -->
+                                <div class="space-y-4 pt-2">
+                                    <h2 class="text-lg sm:text-xl font-black text-slate-900 flex items-center gap-2">
+                                        <span>🚀</span>
+                                        <span>ઝડપી શરૂઆત માર્ગદર્શિકા (Quick-Start Guide — ૫ સરળ પગલાં)</span>
+                                    </h2>
+                                    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                        <div class="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-1.5">
+                                            <div class="text-xs font-black text-blue-800 uppercase tracking-wider">પગલું ૧ • Login / Register</div>
+                                            <h3 class="text-sm font-black text-slate-900">એકાઉન્ટ લોગિન અને વોલેટ તૈયારી</h3>
+                                            <p class="text-xs text-slate-600 leading-relaxed">ઉપરના Login બટનથી ઈમેલ અથવા Google દ્વારા સુરક્ષિત લોગિન કરો. ફોર્મ ભરવું અને ડ્રાફ્ટ સેવ કરવો બિલકુલ મફત છે — માત્ર ફાઇનલ દસ્તાવેજ લોક કરતી વખતે જ ક્રેડિટ વપરાય છે.</p>
+                                        </div>
+                                        <div class="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-1.5">
+                                            <div class="text-xs font-black text-blue-800 uppercase tracking-wider">પગલું ૨ • Select Template</div>
+                                            <h3 class="text-sm font-black text-slate-900">દસ્તાવેજ નમૂનો પસંદ કરો</h3>
+                                            <p class="text-xs text-slate-600 leading-relaxed">'દસ્તાવેજ સેવાઓ' માંથી વેચાણ દસ્તાવેજ, બનાખત, ભાડા કરાર, સોગંદનામું અથવા પાવર ઓફ એટર્ની જેવી શ્રેણી પસંદ કરી જરૂરી નમૂનો ખોલો.</p>
+                                        </div>
+                                        <div class="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-1.5">
+                                            <div class="text-xs font-black text-blue-800 uppercase tracking-wider">પગલું ૩ • Fill Details & Save Draft</div>
+                                            <h3 class="text-sm font-black text-slate-900">વિગતો ભરો અને ડ્રાફ્ટ સેવ કરો</h3>
+                                            <p class="text-xs text-slate-600 leading-relaxed">પક્ષકારો, મિલકતની વિગત, સરનામું અને સાક્ષીઓની વિગતો દાખલ કરો. '🧪 ડેમો ડેટા' બટનથી નમૂનાનું ફોર્મ ચકાસી શકો છો અથવા 'Save Draft' થી કલાઉડમાં સુરક્ષિત રાખી શકો છો.</p>
+                                        </div>
+                                        <div class="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-1.5">
+                                            <div class="text-xs font-black text-blue-800 uppercase tracking-wider">પગલું ૪ • Verify Preview</div>
+                                            <h3 class="text-sm font-black text-slate-900">લાઈવ પ્રિવ્યૂ અને વોટરમાર્ક્ડ PDF</h3>
+                                            <p class="text-xs text-slate-600 leading-relaxed">'પ્રિવ્યૂ અપડેટ કરો' અથવા 'PDF Preview' પર ક્લિક કરીને ફાઇનલ લોક કરતા પહેલાં દરેક શબ્દ, રકમ, તારીખ અને ગામ/તાલુકાની વિગતની ખાતરી કરી લો.</p>
+                                        </div>
+                                    </div>
+                                    <div class="bg-amber-50 border border-amber-200 rounded-2xl p-4 space-y-1.5">
+                                        <div class="text-xs font-black text-amber-800 uppercase tracking-wider">પગલું ૫ • Final Lock & Download DOCX / PDF</div>
+                                        <h3 class="text-sm font-black text-slate-900">ફાઇનલ લોક અને અધિકૃત દસ્તાવેજ ડાઉનલોડ</h3>
+                                        <p class="text-xs text-slate-700 leading-relaxed">બધી વિગતો બરાબર લાગે ત્યારે 'Final Lock' પર ક્લિક કરો. કન્ફર્મ કર્યા પછી વોલેટમાંથી નિર્ધારિત ક્રેડિટ કપાશે અને તમારો અધિકૃત વોટરમાર્ક વગરનો <strong>DOCX (Microsoft Word)</strong> તથા <strong>PDF</strong> 'My Documents' માંથી તાત્કાલિક ડાઉનલોડ માટે ઉપલબ્ધ થશે.</p>
+                                    </div>
                                 </div>
+
+                                <!-- Collapsible Desktop PDF Preview -->
+                                <details class="hidden md:block mt-4 border border-slate-200 rounded-2xl overflow-hidden bg-slate-50 shadow-inner">
+                                    <summary class="px-5 py-3.5 text-xs font-black text-blue-900 cursor-pointer hover:bg-blue-50/70 transition select-none">
+                                        📄 પીડીએફ મેન્યુઅલ અહીં જ વાંચો (Desktop Inline PDF Preview — ખોલવા માટે ક્લિક કરો)
+                                    </summary>
+                                    <div class="border-t border-slate-200 bg-slate-100">
+                                        <object data="/docs/DraftSetu_Document_Creation_User_Manual_Gujarati.pdf" type="application/pdf" class="w-full h-[640px]" title="DraftSetu User Manual">
+                                            <div class="p-6 text-center text-xs text-slate-600 space-y-2">
+                                                <p>તમારા બ્રાઉઝરમાં ઇનલાઇન PDF પ્રિવ્યૂ ઉપલબ્ધ નથી. કૃપા કરીને ઉપરના બટનથી PDF ખોલો અથવા ડાઉનલોડ કરો.</p>
+                                            </div>
+                                        </object>
+                                    </div>
+                                </details>
                             </div>
                         `
                     });
@@ -864,12 +918,12 @@ const StaticPageView = ({ slug, onNavigate }) => {
                         <span className="text-slate-700 font-black truncate max-w-[160px] sm:max-w-md">{page.title}</span>
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
                         <button
                             type="button"
                             onClick={handleShare}
                             id="btn-share-page"
-                            className="flex items-center gap-1.5 text-xs font-bold text-slate-700 hover:text-blue-900 bg-slate-50 hover:bg-blue-50 border border-slate-200 px-3.5 py-2 rounded-xl shadow-2xs hover:shadow transition active:scale-95 cursor-pointer"
+                            className="flex items-center gap-1.5 text-xs font-bold text-slate-700 hover:text-blue-900 bg-slate-50 hover:bg-blue-50 border border-slate-200 px-3.5 py-2 min-h-[40px] rounded-xl shadow-2xs hover:shadow transition active:scale-95 cursor-pointer whitespace-nowrap shrink-0"
                             title="Share link"
                         >
                             <span>🔗</span>
@@ -879,7 +933,7 @@ const StaticPageView = ({ slug, onNavigate }) => {
                             type="button"
                             onClick={handleWhatsAppShare}
                             id="btn-whatsapp-share"
-                            className="flex items-center gap-1.5 text-xs font-bold text-emerald-700 hover:text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-3.5 py-2 rounded-xl shadow-2xs hover:shadow transition active:scale-95 cursor-pointer"
+                            className="flex items-center gap-1.5 text-xs font-bold text-emerald-700 hover:text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-3.5 py-2 min-h-[40px] rounded-xl shadow-2xs hover:shadow transition active:scale-95 cursor-pointer whitespace-nowrap shrink-0"
                             title="Share on WhatsApp"
                         >
                             <span>💬</span>
@@ -888,7 +942,7 @@ const StaticPageView = ({ slug, onNavigate }) => {
                         <button
                             type="button"
                             onClick={handleBack}
-                            className="flex items-center gap-1.5 text-xs font-black text-blue-900 hover:text-blue-700 bg-slate-50 hover:bg-blue-50 border border-slate-200 px-4 py-2 rounded-xl shadow-2xs hover:shadow transition active:scale-95 cursor-pointer"
+                            className="flex items-center gap-1.5 text-xs font-black text-blue-900 hover:text-blue-700 bg-slate-50 hover:bg-blue-50 border border-slate-200 px-4 py-2 min-h-[40px] rounded-xl shadow-2xs hover:shadow transition active:scale-95 cursor-pointer whitespace-nowrap shrink-0"
                         >
                             <span>&larr;</span>
                             <span>પાછા જાઓ</span>

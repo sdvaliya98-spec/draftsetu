@@ -6,6 +6,7 @@ import PreviewModal from './PreviewModal.jsx';
 import PdfPreviewModal from './PdfPreviewModal.jsx';
 import { showAlertDialog, showConfirmDialog } from './CustomDialog.jsx';
 import { trackEvent } from '../utils/analytics.js';
+import { getHumanFieldLabel, getFieldPlaceholder } from '../utils/formUtils.js';
 
 const {
     processFieldValue,
@@ -111,15 +112,15 @@ const DynamicRepeater = React.memo(({ name, fields, data, setData, isLocked, sho
     const inputFields = fields.filter(f => f.name !== 'index');
 
     return (
-        <div id={`repeater-section-${name}`} data-repeater={name} className="mb-8 border border-slate-200 rounded-[24px] bg-white shadow-sm overflow-hidden animate-modal">
+        <div id={`repeater-section-${name}`} data-repeater={name} className="mb-6 sm:mb-8 w-full min-w-0 border border-slate-200 rounded-2xl sm:rounded-[24px] bg-white shadow-sm overflow-hidden animate-modal">
             {/* Header section with Gujarati title and icon */}
-            <div className="flex justify-between items-center px-6 py-4 bg-slate-50 border-b border-slate-200 gap-2 flex-wrap">
-                <div className="flex items-center gap-3">
-                    <span className="text-2xl">{titleInfo.icon}</span>
-                    <div>
+            <div className="flex justify-between items-center px-3.5 sm:px-6 py-3 sm:py-4 bg-slate-50 border-b border-slate-200 gap-2 flex-wrap">
+                <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+                    <span className="text-xl sm:text-2xl flex-shrink-0">{titleInfo.icon}</span>
+                    <div className="min-w-0">
                         <h3 className="font-black text-slate-800 text-sm tracking-tight">{titleInfo.gu}</h3>
-                        <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mt-0.5 font-sans">
-                            {name.replace(/_/g, ' ')} Table Loop
+                        <p className="text-[11px] font-semibold text-slate-500 mt-0.5 font-sans">
+                            દસ્તાવેજ માટેની વિગતો નીચે ઉમેરો (Details List)
                         </p>
                     </div>
                 </div>
@@ -144,7 +145,7 @@ const DynamicRepeater = React.memo(({ name, fields, data, setData, isLocked, sho
                             id={`btn-add-row-${name}`}
                             type="button"
                             onClick={addItem}
-                            className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-xl text-xs font-black tracking-wider transition-all flex items-center gap-1.5 shadow-md active:scale-95 font-sans"
+                            className="bg-blue-600 hover:bg-blue-700 text-white px-3.5 sm:px-4 py-2 rounded-xl text-xs font-black tracking-wider transition-all flex items-center gap-1.5 shadow-md active:scale-95 font-sans min-h-[38px]"
                         >
                             <span>+ Add Row</span>
                         </button>
@@ -152,9 +153,16 @@ const DynamicRepeater = React.memo(({ name, fields, data, setData, isLocked, sho
                 </div>
             </div>
 
+            {inputFields.length > 2 && (
+                <div className="px-3.5 py-1.5 bg-slate-50/70 border-b border-slate-100 text-[11px] font-semibold text-slate-500 flex items-center justify-between gap-2 font-sans">
+                    <span>↔ વધુ વિગતો જોવા ટેબલ જમણી બાજુ સ્ક્રોલ કરો</span>
+                    <span className="text-[10px] text-slate-400 uppercase tracking-wider">{list.length} {list.length === 1 ? 'row' : 'rows'}</span>
+                </div>
+            )}
+
             {/* Table layout container */}
-            <div className="p-4 overflow-x-auto custom-scrollbar">
-                <table className="w-full min-w-[600px] border-collapse text-left" style={{ tableLayout: 'auto' }}>
+            <div className="p-2.5 sm:p-4 w-full min-w-0 overflow-x-auto custom-scrollbar">
+                <table className="w-full min-w-max border-collapse text-left" style={{ tableLayout: 'auto' }}>
                     <thead>
                         <tr className="border-b border-slate-100 bg-slate-50/50">
                             {/* No. Column */}
@@ -164,9 +172,10 @@ const DynamicRepeater = React.memo(({ name, fields, data, setData, isLocked, sho
                             {/* Field Columns */}
                             {inputFields.map(f => {
                                 const isRequired = templateFields[f.name]?.required === true;
+                                const headerLabel = getHumanFieldLabel(f.name, templateFields[f.name] || {});
                                 return (
-                                    <th key={f.name} className="py-3 px-3 text-[10px] font-black text-slate-400 uppercase tracking-wider font-sans whitespace-nowrap">
-                                        {REPEATER_FIELD_LABELS[f.name.toLowerCase()] || f.name.replace(/_/g, ' ').toUpperCase()}
+                                    <th key={f.name} className="py-3 px-3 text-[11px] font-bold text-slate-600 tracking-wide font-sans whitespace-nowrap">
+                                        {headerLabel}
                                         {isRequired && <span className="text-red-500 ml-1">*</span>}
                                     </th>
                                 );
@@ -262,13 +271,23 @@ const DynamicRepeater = React.memo(({ name, fields, data, setData, isLocked, sho
                                                     />
                                                 ) : fType === 'textarea' ? (
                                                     <textarea
+                                                        ref={el => {
+                                                            if (el) {
+                                                                el.style.height = 'auto';
+                                                                el.style.height = Math.max(el.scrollHeight, 48) + 'px';
+                                                            }
+                                                        }}
                                                         value={item[f.name] || ''}
-                                                        onChange={e => updateItem(i, f.name, e.target.value)}
+                                                        onChange={e => {
+                                                            updateItem(i, f.name, e.target.value);
+                                                            e.target.style.height = 'auto';
+                                                            e.target.style.height = Math.max(e.target.scrollHeight, 48) + 'px';
+                                                        }}
                                                         onFocus={triggerFocus}
                                                         disabled={isFinalized}
                                                         rows={2}
-                                                        placeholder={f.name.replace(/_/g, ' ')}
-                                                        className={`w-full min-w-[160px] px-3 py-1.5 border rounded-lg text-xs font-semibold focus:outline-none custom-scrollbar resize-none ${borderClass} ${isFinalized ? 'bg-slate-50 text-slate-400 cursor-not-allowed' : 'bg-white'}`}
+                                                        placeholder={getFieldPlaceholder(f.name, getHumanFieldLabel(f.name, templateFields[f.name] || {}), fType)}
+                                                        className={`w-full min-w-[200px] px-3 py-1.5 border rounded-lg text-xs leading-relaxed font-semibold focus:outline-none custom-scrollbar resize-y ${borderClass} ${isFinalized ? 'bg-slate-50 text-slate-400 cursor-not-allowed' : 'bg-white'}`}
                                                     />
                                                 ) : fType === 'date' ? (
                                                     <DateInputField
@@ -290,7 +309,7 @@ const DynamicRepeater = React.memo(({ name, fields, data, setData, isLocked, sho
                                                         options={repeaterOptions}
                                                         variable={isOwnerNameField ? `owner-name-suggestions-${name}-${i}` : `hybrid-${name}-${i}-${f.name}`}
                                                         borderClass={`min-w-[140px] px-3 py-1.5 rounded-lg text-xs font-semibold ${borderClass}`}
-                                                        placeholder={f.name.replace(/_/g, ' ')}
+                                                        placeholder={getFieldPlaceholder(f.name, getHumanFieldLabel(f.name, templateFields[f.name] || {}), fType)}
                                                     />
                                                 ) : (fType === 'select' || fType === 'dropdown') ? (
                                                     <select
@@ -300,7 +319,7 @@ const DynamicRepeater = React.memo(({ name, fields, data, setData, isLocked, sho
                                                         disabled={isFinalized}
                                                         className={`w-full min-w-[140px] px-3 py-1.5 border rounded-lg text-xs font-semibold bg-white focus:outline-none ${borderClass} ${isFinalized ? 'bg-slate-50 text-slate-400 cursor-not-allowed' : 'bg-white'}`}
                                                     >
-                                                        <option value="">{f.name.replace(/_/g, ' ')}...</option>
+                                                        <option value="">-- પસંદ કરો (Select) --</option>
                                                         {repeaterOptions.map((opt, optIdx) => (
                                                             <option key={optIdx} value={opt}>{opt}</option>
                                                         ))}
@@ -315,14 +334,15 @@ const DynamicRepeater = React.memo(({ name, fields, data, setData, isLocked, sho
                                                         onChange={e => updateItem(i, f.name, e.target.value)}
                                                         onFocus={triggerFocus}
                                                         disabled={isFinalized || isAutoWordField}
-                                                        placeholder={f.name.toLowerCase() === 'aadhaar' || f.name.toLowerCase().includes('aadhaar') ? "123456789012 / XXXX XXXX 4587" : f.name.replace(/_/g, ' ')}
+                                                        placeholder={getFieldPlaceholder(f.name, getHumanFieldLabel(f.name, templateFields[f.name] || {}), fType)}
                                                         className={`w-full min-w-[140px] px-3 py-1.5 border rounded-lg text-xs font-semibold focus:outline-none ${borderClass} ${isFinalized || isAutoWordField ? 'bg-slate-50 text-slate-400 cursor-not-allowed' : 'bg-white'}`}
                                                     />
                                                 )}
                                                 <button
                                                     type="button"
                                                     onClick={triggerFocus}
-                                                    title="View in Document"
+                                                    title="દસ્તાવેજમાં જુઓ (View in Document)"
+                                                    aria-label="દસ્તાવેજમાં જુઓ (View in Document)"
                                                     className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors flex-shrink-0"
                                                 >
                                                     👁
@@ -387,9 +407,7 @@ const DynamicRepeater = React.memo(({ name, fields, data, setData, isLocked, sho
             </div>
 
             {list.length === 0 && (
-                <div className="text-center py-6 text-slate-400 text-xs italic bg-slate-50/50">
-                    No rows added. Click "+ Add Row" above to begin.
-                </div>
+                <div className="hidden" />
             )}
         </div>
     );
@@ -423,7 +441,9 @@ const FormPanel = ({
     onLogin,
     onNewDocument,
     onOpenWallet,
-    onNavigate
+    onNavigate,
+    hasUserEdited = false,
+    isDemoDataLoaded = false
 }) => {
     const handleRechargeWallet = () => {
         if (typeof onOpenWallet === 'function') {
@@ -435,6 +455,42 @@ const FormPanel = ({
 
     const hasAuthToken = Boolean(localStorage.getItem('authToken') || localStorage.getItem('token'));
     const isVisitor = isLoggedIn !== undefined ? !isLoggedIn : !hasAuthToken;
+
+    const triggerLoginPrompt = React.useCallback((context) => {
+        if (typeof onLogin === 'function') {
+            onLogin(context);
+        } else if (typeof window.openAuthModal === 'function') {
+            window.openAuthModal(context);
+        } else {
+            const desktopBtn = document.getElementById('gov-header-login-btn');
+            const mobileBtn = document.getElementById('gov-header-mobile-login-btn');
+            const targetBtn = (desktopBtn && desktopBtn.offsetParent !== null)
+                ? desktopBtn
+                : (mobileBtn && mobileBtn.offsetParent !== null)
+                    ? mobileBtn
+                    : (desktopBtn || mobileBtn);
+            if (targetBtn) targetBtn.click();
+        }
+    }, [onLogin]);
+
+    const hasPopulatedFormValues = React.useMemo(() => {
+        if (!data || typeof data !== 'object') return false;
+        return Object.entries(data).some(([key, val]) => {
+            if (!key) return false;
+            if (Array.isArray(val)) {
+                return val.some(item => {
+                    if (item && typeof item === 'object') {
+                        return Object.values(item).some(v => v !== null && v !== undefined && String(v).trim() !== '');
+                    }
+                    return item !== null && item !== undefined && String(item).trim() !== '';
+                });
+            }
+            if (val && typeof val === 'object') {
+                return Object.values(val).some(v => v !== null && v !== undefined && String(v).trim() !== '');
+            }
+            return val !== null && val !== undefined && String(val).trim() !== '';
+        });
+    }, [data]);
 
     const activeTemplate = templates.find(t =>
         t.id === activeTemplateId ||
@@ -865,7 +921,7 @@ const FormPanel = ({
         }
 
         if (changed) {
-            setData(newData);
+            setData(newData, { isSystemSync: true });
         }
     }, [activeTemplateId, structuredVariables, data, isDownloading]);
 
@@ -986,14 +1042,7 @@ const FormPanel = ({
                 title: 'PDF Preview માટે Login / Register કરો',
                 message: 'PDF Preview જોવા માટે તમારા DraftSetu Accountમાં Login કરો અથવા નવું Account બનાવો.'
             };
-            if (typeof onLogin === 'function') {
-                onLogin(context);
-            } else if (typeof window.openAuthModal === 'function') {
-                window.openAuthModal(context);
-            } else {
-                const headerBtn = document.querySelector('header button:has-text("Log In / Register")');
-                if (headerBtn) headerBtn.click();
-            }
+            triggerLoginPrompt(context);
             return;
         }
 
@@ -1181,8 +1230,8 @@ const FormPanel = ({
 
 
             {/* Template Selector */}
-            <div className="p-4 border-b border-gray-200 bg-white">
-                <div className="mb-3">
+            <div className="p-3 sm:p-4 border-b border-gray-200 bg-white">
+                <div className="mb-2 sm:mb-3">
                     <button
                         type="button"
                         id="btn-back-to-doc-services"
@@ -1203,8 +1252,8 @@ const FormPanel = ({
                         <span>દસ્તાવેજ સેવાઓ (Document Services)</span>
                     </button>
                 </div>
-                <div className="flex items-center justify-between gap-3 flex-wrap mb-4">
-                    <h2 className="text-[32px] font-black tracking-tight text-[#0f2460]">
+                <div className="flex items-center justify-between gap-2 flex-wrap mb-2.5 sm:mb-4">
+                    <h2 className="text-xl sm:text-2xl lg:text-[28px] font-black tracking-tight text-[#0f2460] leading-tight">
                         1. દસ્તાવેજ પસંદ કરો
                     </h2>
                     <button
@@ -1249,13 +1298,14 @@ const FormPanel = ({
                     ))}
                 </select>
 
-                {/* DOCX file status indicator */}
+                {/* Template status indicator (clean human-readable title, never expose internal file hashes) */}
                 {activeTemplate && (
-                    <div className={`flex items-center gap-2 text-xs font-bold mt-2 px-2 py-1.5 rounded-lg ${activeTemplate.file_path ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}`}>
+                    <div className={`flex items-center gap-2 text-xs font-bold mt-2 px-2.5 py-1.5 rounded-lg ${activeTemplate.file_path ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}`}>
                         <span>{activeTemplate.file_path ? '✓' : '⚠'}</span>
-                        <span className="flex-1 truncate">{activeTemplate.file_path
-                            ? `DOCX template: ${activeTemplate.file_path.split('/').pop() || activeTemplate.file_path}`
-                            : 'No DOCX file — upload in Admin Panel'}
+                        <span className="flex-1 truncate">
+                            {activeTemplate.file_path
+                                ? `ટેમ્પલેટ તૈયાર: ${activeTemplate.name || 'દસ્તાવેજ ટેમ્પલેટ'}`
+                                : 'દસ્તાવેજ ટેમ્પલેટ ફાઇલ ઉપલબ્ધ નથી — કૃપા કરીને અન્ય ટેમ્પલેટ પસંદ કરો'}
                         </span>
                     </div>
                 )}
@@ -1295,7 +1345,7 @@ const FormPanel = ({
                     </div>
                 )}
 
-                <p className="text-[11px] text-gray-400 mt-1.5">Form auto-generated from DOCX template variables.</p>
+                <p className="text-xs text-slate-500 mt-1.5 font-medium">દસ્તાવેજમાં દર્શાવેલ વિગતો અહીં ભરો — લાઈવ પ્રિવ્યૂ આપોઆપ અપડેટ થશે.</p>
             </div>
 
             {/* Input Fields & Actions Block (only if activeTemplate exists) */}
@@ -1310,18 +1360,18 @@ const FormPanel = ({
                     </div>
                 </div>
             ) : (
-                <div id="form-panel-content" className="flex-1 overflow-y-auto p-6 custom-scrollbar flex flex-col">
-                    <h2 className="text-xl font-bold mb-4 text-primary">
+                <div id="form-panel-content" className="flex-1 w-full min-w-0 overflow-y-auto p-3.5 sm:p-5 lg:p-6 custom-scrollbar flex flex-col">
+                    <h2 className="text-lg sm:text-xl font-bold mb-3 sm:mb-4 text-primary">
                         2. માહિતી દાખલ કરો (Data Input)
                     </h2>
 
-                    <div className="bg-white p-4 rounded-lg shadow-sm border border-gray-200">
+                    <div className="bg-white p-3 sm:p-4 rounded-lg shadow-sm border border-gray-200 w-full min-w-0">
                         {structuredVariables.length === 0 && (
                             <div className="text-center text-gray-500 py-8">
                                 <div className="text-3xl mb-2">🔍</div>
                                 <p className="font-medium">No variables found.</p>
-                                <p className="text-sm text-gray-400 mt-1">
-                                    Upload a DOCX template with {'{{variable_name}}'} placeholders in the Admin Panel.
+                                <p className="text-sm text-gray-500 mt-1">
+                                    આ નમૂના માટે વિગતો ઉપલબ્ધ નથી — કૃપા કરીને અન્ય દસ્તાવેજ નમૂનો પસંદ કરો.
                                 </p>
                             </div>
                         )}
@@ -1465,8 +1515,7 @@ const FormPanel = ({
 
                             const variable = group.name;
                             const fieldConfig = (activeTemplate?.fields && activeTemplate.fields[variable]) || {};
-                            const readableLabel = fieldConfig.label
-                                || variable.replace(/_/g, ' ').replace(/([A-Z])/g, ' $1').trim().toUpperCase();
+                            const readableLabel = getHumanFieldLabel(variable, fieldConfig);
                             const parsedOptions = window.parseOptionsList ? window.parseOptionsList(fieldConfig.options || []) : (fieldConfig.options || []);
                             const inputType = (parsedOptions && parsedOptions.length > 0 && (!fieldConfig.type || fieldConfig.type === 'text'))
                                 ? 'select'
@@ -1507,7 +1556,7 @@ const FormPanel = ({
                                     disabled={isLocked}
                                     error={fieldError}
                                     required={isFieldRequired}
-                                    placeholder={`Enter ${readableLabel}...`}
+                                    placeholder={getFieldPlaceholder(variable, readableLabel, inputType)}
                                 />
                             );
                         })}
@@ -1569,9 +1618,26 @@ const FormPanel = ({
                                         </div>
                                     )}
                                     <div className="flex flex-col gap-3">
+                                        {isDemoDataLoaded && !hasUserEdited && (
+                                            <div className="mb-2 px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs font-medium flex items-center gap-2">
+                                                <span>🧪 નમૂનાનો ડેમો ડેટા લોડ થયેલ છે (Sample Demo Data — Auto-save paused until edited)</span>
+                                            </div>
+                                        )}
                                         <button
                                             type="button"
                                             onClick={async () => {
+                                                const shouldConfirmOverwrite = (Boolean(hasUserEdited) || Boolean(trackingId)) && hasPopulatedFormValues;
+                                                if (shouldConfirmOverwrite) {
+                                                    const confirmed = await showConfirmDialog({
+                                                        title: 'ડેમો ડેટા લોડ કરો? (Load Demo Data?)',
+                                                        message: 'શું તમે ડેમો ડેટા લોડ કરવા માંગો છો? હાલ ભરેલી વિગતો બદલાઈ શકે છે.\n\nLoad demo data? Existing form details may be replaced with sample values.',
+                                                        confirmText: 'હા, ડેમો ડેટા લોડ કરો (Load Demo Data)',
+                                                        cancelText: 'રદ કરો (Cancel)',
+                                                        type: 'warning',
+                                                        icon: '🧪'
+                                                    });
+                                                    if (!confirmed) return;
+                                                }
                                                 try {
                                                     const stableTemplateId = activeTemplate?.template_id || (activeTemplate?.id && String(activeTemplate.id).startsWith('tpl_') ? activeTemplate.id : null) || (activeTemplateId && String(activeTemplateId).startsWith('tpl_') ? activeTemplateId : null);
 
@@ -1653,7 +1719,7 @@ const FormPanel = ({
                                                             }
                                                         }
 
-                                                        setData(mappedDataset);
+                                                        setData(mappedDataset, { isDemoData: true });
                                                     } else {
                                                         showAlertDialog({
                                                             title: 'Demo Data',
@@ -1704,12 +1770,7 @@ const FormPanel = ({
                                                                 title: 'ડ્રાફ્ટ સેવ કરવા માટે Login કરો',
                                                                 message: 'તમારો દસ્તાવેજ સુરક્ષિત રીતે સેવ કરવા માટે કૃપા કરીને તમારા DraftSetu એકાઉન્ટમાં Login / Register કરો.'
                                                             };
-                                                            if (typeof onLogin === 'function') onLogin(context);
-                                                            else if (typeof window.openAuthModal === 'function') window.openAuthModal(context);
-                                                            else {
-                                                                const headerBtn = document.querySelector('header button:has-text("Log In / Register")');
-                                                                if (headerBtn) headerBtn.click();
-                                                            }
+                                                            triggerLoginPrompt(context);
                                                         }}
                                                         className="w-full py-2.5 rounded font-bold transition border flex items-center justify-center gap-2 bg-white text-blue-600 border-blue-600 hover:bg-blue-50 shadow-sm cursor-pointer"
                                                         id="btn-save-draft"
@@ -1736,12 +1797,7 @@ const FormPanel = ({
                                                                             title: 'દસ્તાવેજ લોક કરવા માટે Login કરો',
                                                                             message: `આ દસ્તાવેજ (${creditCost} Credits) ફાઇનલ લોક કરવા માટે કૃપા કરીને તમારા DraftSetu એકાઉન્ટમાં Login / Register કરો.`
                                                                         };
-                                                                        if (typeof onLogin === 'function') onLogin(context);
-                                                                        else if (typeof window.openAuthModal === 'function') window.openAuthModal(context);
-                                                                        else {
-                                                                            const headerBtn = document.querySelector('header button:has-text("Log In / Register")');
-                                                                            if (headerBtn) headerBtn.click();
-                                                                        }
+                                                                        triggerLoginPrompt(context);
                                                                     }}
                                                                     className="w-full py-2.5 rounded font-bold transition flex items-center justify-center gap-2 text-white bg-red-600 hover:bg-red-700 shadow cursor-pointer"
                                                                     id="btn-final-lock"

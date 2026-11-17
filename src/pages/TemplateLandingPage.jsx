@@ -391,7 +391,7 @@ const TemplateLandingPage = ({ templateSlug, templates = [], isTemplatesLoading 
                         >
                             <span>🏠 મુખ્ય પૃષ્ઠ</span>
                         </a>
-                        <span>/</span>
+                        <span aria-hidden="true">/</span>
                         <a
                             href="/document-services"
                             onClick={(e) => {
@@ -404,7 +404,7 @@ const TemplateLandingPage = ({ templateSlug, templates = [], isTemplatesLoading 
                         >
                             <span>દસ્તાવેજ સેવાઓ (Document Services)</span>
                         </a>
-                        <span>/</span>
+                        <span aria-hidden="true">/</span>
                         <span className="text-white font-black truncate max-w-[200px] sm:max-w-none">
                             {matchedTemplate.name}
                         </span>
@@ -417,6 +417,12 @@ const TemplateLandingPage = ({ templateSlug, templates = [], isTemplatesLoading 
                         </span>
                         <span className="inline-flex items-center gap-1 bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider font-sans">
                             ✓ સક્રિય કાનૂની ફોર્મ
+                        </span>
+                        <span
+                            id="template-credit-cost-badge"
+                            className="inline-flex items-center gap-1 bg-amber-500/20 text-amber-200 border border-amber-400/40 px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider font-sans"
+                        >
+                            🪙 {matchedTemplate.credit_cost ?? matchedTemplate.credits ?? 1} {Number(matchedTemplate.credit_cost ?? matchedTemplate.credits ?? 1) === 1 ? 'Credit' : 'Credits'} (પ્રતિ ફાઇનલ દસ્તાવેજ)
                         </span>
                     </div>
 

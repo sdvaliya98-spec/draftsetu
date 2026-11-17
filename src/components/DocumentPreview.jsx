@@ -1,11 +1,12 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { trackEvent } from '../utils/analytics.js';
+import { getHumanFieldLabel } from '../utils/formUtils.js';
 /**
  * DocumentPreview — DOCX Template Engine Preview
  * ================================================
  * Architecture: DOCX → LibreOffice → PDF
  */
-const DocumentPreview = ({ template, data, printRef, pageSize = 'A4', templateId, isDownloading, setIsDownloading, allTemplates, isLoggedIn, onLogin }) => {
+const DocumentPreview = ({ template, data, printRef, pageSize = 'A4', templateId, isDownloading, setIsDownloading, allTemplates, isLoggedIn, onLogin, onResetSplitLayout, splitRatio }) => {
     const [lastError, setLastError] = useState(null);
     const [pdfAvailable, setPdfAvailable] = useState(null);
 
@@ -622,24 +623,24 @@ const DocumentPreview = ({ template, data, printRef, pageSize = 'A4', templateId
     return (
         <div ref={printRef} className="h-full w-full overflow-hidden flex flex-col relative dp-container">
             {/* Scoped Styling Header */}
-            <div className="px-6 py-4 border-b border-slate-200 bg-white/80 backdrop-blur-sm z-10 dp-header flex-shrink-0">
-                <div className="flex items-center justify-between gap-4">
-                    <div className="flex items-center gap-3">
-                        <div className="p-2.5 bg-blue-600 rounded-xl text-white shadow-lg shadow-blue-200">
+            <div className="px-3 sm:px-6 py-3 sm:py-4 border-b border-slate-200 bg-white/80 backdrop-blur-sm z-10 dp-header flex-shrink-0">
+                <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-4">
+                    <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+                        <div className="p-2 sm:p-2.5 bg-blue-600 rounded-xl text-white shadow-lg shadow-blue-200 flex-shrink-0">
                             <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
                             </svg>
                         </div>
-                        <div>
-                            <h3 className="font-black text-slate-800 text-sm tracking-tight">DOCX Template Engine</h3>
-                            <p className="text-[9px] font-bold text-slate-400 uppercase tracking-wider mt-0.5">
-                                Word-native rendering • Zero HTML approximation
+                        <div className="min-w-0">
+                            <h3 className="font-black text-slate-800 text-sm tracking-tight truncate">દસ્તાવેજ પ્રિવ્યૂ (Live Preview)</h3>
+                            <p className="text-[11px] font-semibold text-slate-500 mt-0.5 truncate">
+                                અસલ ફોર્મેટિંગ સાથે જીવંત દસ્તાવેજ પૂર્વદર્શન
                             </p>
                         </div>
                     </div>
 
                     {/* Status Indicators row */}
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                         {/* Highlight Toggle */}
                         <div className="flex items-center gap-2 bg-slate-50 border border-slate-100 rounded-full px-3 py-1.5 shadow-sm">
                             <span className="text-[10px] font-black text-slate-500 uppercase tracking-wider">Highlight Variables</span>
@@ -673,6 +674,24 @@ const DocumentPreview = ({ template, data, printRef, pageSize = 'A4', templateId
                             <span className="w-1.5 h-1.5 rounded-full bg-current"></span>
                             {pdfAvailable === null ? 'Checking PDF Engine...' : pdfAvailable ? 'PDF Engine: Ready' : 'DOCX only'}
                         </span>
+
+                        {/* Reset Layout Control (Desktop) */}
+                        {typeof onResetSplitLayout === 'function' && (
+                            <button
+                                id="btn-preview-reset-layout"
+                                type="button"
+                                onClick={onResetSplitLayout}
+                                title="Reset Form & Preview Layout to 38:62 (લેઆઉટ રીસેટ કરો)"
+                                aria-label="Reset Form and Preview Layout to 38:62"
+                                className="hidden lg:flex items-center gap-1.5 bg-white hover:bg-blue-50 border border-slate-200 hover:border-blue-300 text-slate-700 hover:text-blue-600 rounded-full px-3 py-1.5 text-[11px] font-black shadow-xs transition active:scale-95 cursor-pointer"
+                            >
+                                <span className="text-blue-600">↺</span>
+                                <span>38:62 Layout</span>
+                                {splitRatio && Math.round(splitRatio) !== 38 && (
+                                    <span className="text-[10px] text-slate-400 font-bold">({Math.round(splitRatio)}:{Math.round(100 - splitRatio)})</span>
+                                )}
+                            </button>
+                        )}
                     </div>
                 </div>
             </div>
@@ -710,8 +729,14 @@ const DocumentPreview = ({ template, data, printRef, pageSize = 'A4', templateId
                                     } else if (typeof window.openAuthModal === 'function') {
                                         window.openAuthModal();
                                     } else {
-                                        const headerBtn = document.querySelector('header button:has-text("Log In / Register")');
-                                        if (headerBtn) headerBtn.click();
+                                        const desktopBtn = document.getElementById('gov-header-login-btn');
+                                        const mobileBtn = document.getElementById('gov-header-mobile-login-btn');
+                                        const targetBtn = (desktopBtn && desktopBtn.offsetParent !== null)
+                                            ? desktopBtn
+                                            : (mobileBtn && mobileBtn.offsetParent !== null)
+                                                ? mobileBtn
+                                                : (desktopBtn || mobileBtn);
+                                        if (targetBtn) targetBtn.click();
                                     }
                                 }}
                                 className="whitespace-nowrap px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-black rounded-xl shadow-md transition-all active:scale-95 flex items-center gap-1.5 flex-shrink-0 cursor-pointer"
@@ -727,13 +752,13 @@ const DocumentPreview = ({ template, data, printRef, pageSize = 'A4', templateId
                     {/* Header Details */}
                     <div className="flex flex-wrap items-center justify-between gap-4 pb-3 border-b border-slate-100">
                         <div>
-                            <span className="text-[9px] font-black text-slate-400 uppercase tracking-widest">Active Template</span>
+                            <span className="text-[10px] font-bold text-slate-500 tracking-wide">સક્રિય નમૂનો (Active Template)</span>
                             <h4 className="font-extrabold text-slate-800 text-base mt-0.5">{template?.name || '—'}</h4>
                         </div>
                         <div className="text-right">
-                            <span className="text-[9px] font-black text-slate-400 uppercase tracking-widest">Completion</span>
+                            <span className="text-[10px] font-bold text-slate-500 tracking-wide">પ્રગતિ (Completion)</span>
                             <div className="flex items-center gap-2 mt-0.5">
-                                <span className="text-xs font-black text-blue-700">{filledCount} / {totalKeys} fields</span>
+                                <span className="text-xs font-black text-blue-700">{filledCount} / {totalKeys} વિગતો</span>
                                 <span className="text-[10px] font-extrabold px-1.5 py-0.5 bg-blue-50 text-blue-700 rounded-md">
                                     {totalKeys > 0 ? Math.round((filledCount / totalKeys) * 100) : 0}%
                                 </span>
@@ -771,7 +796,7 @@ const DocumentPreview = ({ template, data, printRef, pageSize = 'A4', templateId
                                     <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M4 4v5h.582m15.356 2A8.001 8.001 0 1121.21 8H12" />
                                     </svg>
-                                    Sync Preview
+                                    પ્રિવ્યૂ અપડેટ કરો (Sync Preview)
                                 </>
                             )}
                         </button>
@@ -782,13 +807,14 @@ const DocumentPreview = ({ template, data, printRef, pageSize = 'A4', templateId
                 {totalKeys > 0 && (
                     <div className="dp-card">
                         <button
+                            type="button"
                             onClick={() => setIsVarsExpanded(!isVarsExpanded)}
                             className="w-full px-5 py-4 flex items-center justify-between text-left hover:bg-slate-50/50 transition-colors"
                         >
                             <div className="flex items-center gap-2">
                                 <span className="text-sm">🔍</span>
-                                <span className="text-xs font-black text-slate-700 uppercase tracking-wider">
-                                    Variable Fill Summary ({filledCount}/{totalKeys})
+                                <span className="text-xs font-black text-slate-700 tracking-wide">
+                                    ભરેલી વિગતોનો સારાંશ (Field Summary: {filledCount}/{totalKeys})
                                 </span>
                             </div>
                             <svg
@@ -808,7 +834,8 @@ const DocumentPreview = ({ template, data, printRef, pageSize = 'A4', templateId
                                     </span>
                                     <input
                                         type="text"
-                                        placeholder="Search variables..."
+                                        placeholder="વિગત શોધો (Search fields)..."
+                                        aria-label="વિગત શોધો (Search fields)"
                                         value={searchQuery}
                                         onChange={(e) => setSearchQuery(e.target.value)}
                                         className="w-full pl-8 pr-3 py-2 border border-slate-200 rounded-lg text-xs font-medium text-slate-700 focus:outline-none focus:border-blue-500"
@@ -817,21 +844,27 @@ const DocumentPreview = ({ template, data, printRef, pageSize = 'A4', templateId
 
                                 <div className="space-y-1.5 max-h-56 overflow-y-auto custom-scrollbar">
                                     {templateKeys
-                                        .filter(k => k.toLowerCase().includes(searchQuery.toLowerCase()))
+                                        .filter(k => {
+                                            const q = searchQuery.toLowerCase();
+                                            if (!q) return true;
+                                            const fieldLabel = getHumanFieldLabel(k, template?.fields?.[k] || {}).toLowerCase();
+                                            return k.toLowerCase().includes(q) || fieldLabel.includes(q);
+                                        })
                                         .map(key => {
                                             const val = data?.[key];
                                             const isEmpty = val === '' || val === null || val === undefined ||
                                                 (Array.isArray(val) && val.length === 0);
+                                            const fieldLabel = getHumanFieldLabel(key, template?.fields?.[key] || {});
                                             return (
                                                 <div key={key} className="dp-var-row">
-                                                    <div className="flex items-center gap-2">
+                                                    <div className="flex items-center gap-2 min-w-0">
                                                         <span className={`w-2 h-2 rounded-full flex-shrink-0 ${isEmpty ? 'bg-amber-400' : 'bg-emerald-500'}`} />
-                                                        <span className="dp-var-name truncate max-w-[180px]">
-                                                            {key.replace(/_/g, ' ')}
+                                                        <span className="dp-var-name truncate max-w-[200px]" title={fieldLabel}>
+                                                            {fieldLabel}
                                                         </span>
                                                     </div>
                                                     <span className={`dp-var-value truncate ${isEmpty ? 'dp-var-empty' : ''}`}>
-                                                        {isEmpty ? 'empty' : Array.isArray(val) ? `[${val.length} item(s)]` : String(val)}
+                                                        {isEmpty ? 'બાકી' : Array.isArray(val) ? `[${val.length} વિગત]` : String(val)}
                                                     </span>
                                                 </div>
                                             );
@@ -871,7 +904,7 @@ const DocumentPreview = ({ template, data, printRef, pageSize = 'A4', templateId
                         <div>
                             <p className="font-black text-amber-800 text-sm mb-1">No DOCX Template Attached</p>
                             <p className="text-amber-600 text-xs leading-relaxed">
-                                Upload a <code>.docx</code> file in the Admin Panel to enable preview and downloads.
+                                આ નમૂનાની ફાઇલ હાલમાં ઉપલબ્ધ નથી — કૃપા કરીને અન્ય દસ્તાવેજ પસંદ કરો અથવા સપોર્ટનો સંપર્ક કરો.
                             </p>
                         </div>
                     </div>
@@ -944,11 +977,11 @@ const DocumentPreview = ({ template, data, printRef, pageSize = 'A4', templateId
                             {!previewBlob && !isPreviewLoading && (
                                 <div className="text-center py-24 text-slate-400 p-8">
                                     <div className="text-4xl mb-3">📄</div>
-                                    <p className="text-xs font-bold uppercase tracking-wider">
-                                        No preview loaded
+                                    <p className="text-xs font-bold tracking-wider text-slate-600">
+                                        પૂર્વદર્શન તૈયાર નથી (No preview loaded)
                                     </p>
-                                    <p className="text-[10px] text-slate-400 mt-1">
-                                        Fill some fields or click "Sync Preview" to load the document preview.
+                                    <p className="text-[11px] text-slate-500 mt-1">
+                                        ફોર્મમાં વિગતો ભરો અથવા &quot;Sync Preview&quot; પર ક્લિક કરો.
                                     </p>
                                 </div>
                             )}
@@ -964,8 +997,8 @@ const DocumentPreview = ({ template, data, printRef, pageSize = 'A4', templateId
                     >
                         <div className="flex items-center gap-2">
                             <span className="text-sm">💡</span>
-                            <span className="text-xs font-black text-slate-700 uppercase tracking-wider">
-                                How It Works
+                            <span className="text-xs font-black text-slate-700 tracking-wide">
+                                આ પ્રક્રિયા કેવી રીતે કામ કરે છે? (How It Works)
                             </span>
                         </div>
                         <svg
@@ -980,11 +1013,11 @@ const DocumentPreview = ({ template, data, printRef, pageSize = 'A4', templateId
                         <div className="px-5 pb-5 pt-1 border-t border-slate-100 space-y-3.5">
                             <div className="h-4" />
                             {[
-                                { step: '1', icon: '📋', title: 'Admin creates DOCX template', desc: 'Standard Word document with {{variable}} placeholders' },
-                                { step: '2', icon: '🔍', title: 'Variables auto-extracted', desc: 'System reads all {{vars}} and builds the input form' },
-                                { step: '3', icon: '✍️', title: 'User fills in the form', desc: 'Type values for each legal field' },
-                                { step: '4', icon: '⚙️', title: 'Backend renders DOCX', desc: 'docxtpl fills all placeholders preserving Word formatting' },
-                                { step: '5', icon: '📥', title: 'Download & Open', desc: 'Open in Word for final review and print' },
+                                { step: '1', icon: '📋', title: 'યોગ્ય દસ્તાવેજ નમૂનો પસંદ કરો', desc: 'તમારી જરૂરિયાત મુજબ પ્રમાણિત ગુજરાતી કાનૂની નમૂનો પસંદ કરો' },
+                                { step: '2', icon: '🔍', title: 'જરૂરી વિગતોનું સરળ ફોર્મ', desc: 'દસ્તાવેજમાં આવતી તમામ વિગતો વિભાગ મુજબ અહીં દેખાય છે' },
+                                { step: '3', icon: '✍️', title: 'ફોર્મમાં સાચી માહિતી ભરો', desc: 'પક્ષકારો, મિલકત અને તારીખની વિગતો દાખલ કરો અને ડ્રાફ્ટ સેવ કરો' },
+                                { step: '4', icon: '⚙️', title: 'ચોકસાઈપૂર્વક દસ્તાવેજ તૈયાર થાય છે', desc: 'તમામ માહિતી અસલ કોર્ટ/કચેરી ફોર્મેટિંગ સાથે ગોઠવાઈ જાય છે' },
+                                { step: '5', icon: '📥', title: 'ફાઇનલ લોક અને ડાઉનલોડ', desc: 'પ્રિવ્યૂ ચકાસીને ફાઇનલ લોક કરો અને Word (DOCX) કે PDF ડાઉનલોડ કરો' },
                             ].map(item => (
                                 <div key={item.step} className="flex items-start gap-3">
                                     <span className="w-5.5 h-5.5 bg-blue-50 text-blue-600 border border-blue-100 rounded-full text-[10px] font-black flex items-center justify-center flex-shrink-0 mt-0.5">

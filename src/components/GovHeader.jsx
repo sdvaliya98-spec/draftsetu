@@ -128,7 +128,7 @@ const NavItem = ({ item, onNavigate, currentView }) => {
     const isDocServices = (item.label || '').toLowerCase().includes('document services');
     const isHome = (item.label || '').toLowerCase() === 'home' || item.url === '/' || item.url === 'home';
     const isActive = (currentView === 'document-services' && isDocServices) ||
-                     (currentView === 'home' && isHome);
+        (currentView === 'home' && isHome);
 
     const handleItemClick = () => {
         if (isDocServices) {
@@ -324,7 +324,7 @@ const MobileSubNavItem = ({ sub, onNavigate }) => {
                 {hasChildren && (
                     <button
                         onClick={() => setExpanded(!expanded)}
-                        className="p-1 text-slate-400 hover:text-blue-600 text-[10px]"
+                        className="min-w-[36px] min-h-[36px] p-1 text-slate-500 hover:text-blue-600 text-xs flex items-center justify-center"
                         type="button"
                     >
                         {expanded ? '▲' : '▼'}
@@ -352,7 +352,7 @@ const MobileSubNavItem = ({ sub, onNavigate }) => {
                                         onNavigate(child);
                                     }
                                 }}
-                                className="w-full text-left py-1.5 px-3 text-[11px] text-slate-500 hover:text-blue-600 flex items-center gap-2 border-0 bg-transparent font-semibold no-underline"
+                                className="w-full text-left py-2 px-3 text-xs text-slate-600 hover:text-blue-600 flex items-center gap-2 border-0 bg-transparent font-semibold no-underline"
                             >
                                 {childContent}
                             </a>
@@ -360,7 +360,7 @@ const MobileSubNavItem = ({ sub, onNavigate }) => {
                             <button
                                 key={child.id || cidx}
                                 onClick={() => onNavigate(child)}
-                                className="w-full text-left py-1.5 px-3 text-[11px] text-slate-500 hover:text-blue-600 flex items-center gap-2 border-0 bg-transparent font-semibold"
+                                className="w-full text-left py-2 px-3 text-xs text-slate-600 hover:text-blue-600 flex items-center gap-2 border-0 bg-transparent font-semibold"
                                 type="button"
                             >
                                 {childContent}
@@ -560,7 +560,7 @@ const GovHeader = ({
                                         {userCredits !== null && userCredits !== undefined && (
                                             <button
                                                 onClick={() => onNavigate('wallet')}
-                                                className="text-[9px] bg-blue-50 text-blue-700 hover:bg-blue-100 hover:text-blue-800 border border-blue-200 px-3 py-1.5 rounded-xl font-black flex items-center gap-1 uppercase tracking-wider transition cursor-pointer whitespace-nowrap shrink-0 shadow-sm"
+                                                className="text-[9px] xl:text-[10px] bg-blue-50 text-blue-700 hover:bg-blue-100 hover:text-blue-800 border border-blue-200 px-3 py-1.5 rounded-xl font-black flex items-center gap-1 uppercase tracking-wider transition cursor-pointer whitespace-nowrap shrink-0 shadow-sm"
                                                 type="button"
                                                 title="View Wallet Ledger"
                                             >
@@ -569,7 +569,7 @@ const GovHeader = ({
                                         )}
                                         <button
                                             onClick={onProfileOpen}
-                                            className="bg-white hover:bg-slate-50 border border-gray-200 hover:border-[#1E60FF]/50 hover:shadow-md rounded-xl px-3 py-1.5 flex items-center gap-1.5 text-[9px] font-black text-slate-800 shadow-sm select-none whitespace-nowrap shrink-0 transition-all cursor-pointer group active:scale-95"
+                                            className="bg-white hover:bg-slate-50 border border-gray-200 hover:border-[#1E60FF]/50 hover:shadow-md rounded-xl px-3 py-1.5 flex items-center gap-1.5 text-[9px] xl:text-[10px] font-black text-slate-800 shadow-sm select-none whitespace-nowrap shrink-0 transition-all cursor-pointer group active:scale-95"
                                             type="button"
                                             title="View & Edit My Profile"
                                         >
@@ -581,7 +581,7 @@ const GovHeader = ({
                                             <button
                                                 id="gov-header-logout-btn"
                                                 onClick={onLogout}
-                                                className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-600 rounded-xl text-[9px] font-black tracking-wider uppercase transition border border-rose-200/60 whitespace-nowrap shrink-0 flex items-center justify-center cursor-pointer"
+                                                className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-600 rounded-xl text-[9px] xl:text-[10px] font-black tracking-wider uppercase transition border border-rose-200/60 whitespace-nowrap shrink-0 flex items-center justify-center cursor-pointer"
                                                 type="button"
                                             >
                                                 LOGOUT
@@ -592,7 +592,7 @@ const GovHeader = ({
                                     <button
                                         id="gov-header-login-btn"
                                         onClick={onLoginClick}
-                                        className="px-3.5 xl:px-4 py-2 bg-[#1E60FF] hover:bg-blue-700 text-white rounded-xl text-[9px] font-black uppercase tracking-wider xl:tracking-widest transition-all shadow-md shadow-blue-600/10 hover:shadow-lg active:scale-95 whitespace-nowrap shrink-0 flex items-center justify-center cursor-pointer"
+                                        className="px-3.5 xl:px-4 py-2 bg-[#1E60FF] hover:bg-blue-700 text-white rounded-xl text-[9px] xl:text-[10px] font-black uppercase tracking-wider xl:tracking-widest transition-all shadow-md shadow-blue-600/10 hover:shadow-lg active:scale-95 whitespace-nowrap shrink-0 flex items-center justify-center cursor-pointer"
                                         type="button"
                                     >
                                         Log In / Register
@@ -602,12 +602,22 @@ const GovHeader = ({
                         )}
                     </div>
 
-                    {/* 4. Mobile Hamburger Toggle (for smaller screens) */}
-                    <div className="lg:hidden flex items-center gap-2 shrink-0">
+                    {/* 4. Mobile Controls & Hamburger Toggle (< 1024px) */}
+                    <div className="lg:hidden flex items-center gap-1.5 shrink-0">
+                        {!isAuthLoading && !currentUser && (
+                            <button
+                                id="gov-header-mobile-login-btn"
+                                onClick={onLoginClick}
+                                className="md:hidden min-h-[44px] px-3 py-2 bg-[#1E60FF] hover:bg-blue-700 text-white rounded-xl text-xs font-black tracking-wide shadow-sm transition-all active:scale-95 whitespace-nowrap flex items-center justify-center cursor-pointer"
+                                type="button"
+                            >
+                                લૉગિન
+                            </button>
+                        )}
                         {!isAuthLoading && user && user.is_admin === true && (
                             <button
                                 onClick={() => onRoleChange(role === 'admin' ? 'user' : 'admin')}
-                                className="text-[8px] font-black bg-slate-50 border border-slate-200 px-2 py-1 rounded-lg text-slate-600 uppercase whitespace-nowrap md:hidden"
+                                className="min-h-[44px] text-[11px] font-black bg-slate-50 border border-slate-200 px-2.5 py-1.5 rounded-xl text-slate-700 uppercase whitespace-nowrap md:hidden"
                                 type="button"
                             >
                                 {role === 'admin' ? 'Admin' : 'User'}
@@ -615,8 +625,9 @@ const GovHeader = ({
                         )}
 
                         <button
+                            id="gov-header-mobile-toggle-btn"
                             onClick={() => setMobileOpen(!mobileOpen)}
-                            className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-600 transition focus:outline-none border-0 bg-transparent shrink-0"
+                            className="min-w-[44px] min-h-[44px] p-2 rounded-xl hover:bg-slate-100 text-slate-700 transition focus:outline-none border border-slate-200/70 bg-white shrink-0 flex items-center justify-center cursor-pointer"
                             aria-label="Toggle navigation menu"
                             type="button"
                         >
@@ -645,16 +656,16 @@ const GovHeader = ({
                     {/* Mobile login / credentials */}
                     <div className="pt-4 border-t border-slate-100 flex flex-col gap-2.5">
                         {isAuthLoading ? (
-                            <div className="h-10 w-full bg-slate-100 border border-slate-200/60 rounded-xl animate-pulse"></div>
+                            <div className="h-11 w-full bg-slate-100 border border-slate-200/60 rounded-xl animate-pulse"></div>
                         ) : (
                             <>
                                 {user && user.is_admin === true && role === 'admin' && (
                                     <button
                                         onClick={() => { onAdminPanelOpen(); setMobileOpen(false); }}
-                                        className="w-full flex items-center justify-center gap-1.5 bg-gradient-to-r from-amber-500 to-amber-600 text-white py-2.5 rounded-xl font-black text-[9px] uppercase tracking-wider shadow-sm"
+                                        className="w-full min-h-[44px] flex items-center justify-center gap-1.5 bg-gradient-to-r from-amber-500 to-amber-600 text-white py-2.5 rounded-xl font-black text-xs uppercase tracking-wider shadow-sm"
                                         type="button"
                                     >
-                                        <SettingsIcon size={12} /> DraftSetu Admin
+                                        <SettingsIcon size={14} /> DraftSetu Admin
                                     </button>
                                 )}
                                 {currentUser ? (
@@ -662,7 +673,7 @@ const GovHeader = ({
                                         {userCredits !== null && userCredits !== undefined && (
                                             <button
                                                 onClick={() => { onNavigate('wallet'); setMobileOpen(false); }}
-                                                className="w-full py-2 bg-blue-50 text-blue-700 hover:bg-blue-100 border border-blue-200 rounded-xl text-[9px] font-black uppercase text-center block cursor-pointer"
+                                                className="w-full min-h-[44px] py-2.5 bg-blue-50 text-blue-700 hover:bg-blue-100 border border-blue-200 rounded-xl text-xs font-black uppercase text-center block cursor-pointer"
                                                 type="button"
                                             >
                                                 🪙 Credits Balance: {userCredits}
@@ -670,14 +681,14 @@ const GovHeader = ({
                                         )}
                                         <button
                                             onClick={() => { onProfileOpen && onProfileOpen(); setMobileOpen(false); }}
-                                            className="w-full py-2 bg-slate-50 hover:bg-slate-100 text-slate-700 font-black uppercase text-center rounded-xl border border-slate-200 text-[10px] flex items-center justify-center gap-1.5 transition cursor-pointer"
+                                            className="w-full min-h-[44px] py-2.5 bg-slate-50 hover:bg-slate-100 text-slate-700 font-black uppercase text-center rounded-xl border border-slate-200 text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
                                             type="button"
                                         >
                                             👤 My Profile ({currentUser})
                                         </button>
                                         <button
                                             onClick={() => { onLogout(); setMobileOpen(false); }}
-                                            className="w-full py-2.5 bg-rose-50 text-rose-600 rounded-xl text-[9px] font-black tracking-widest uppercase text-center border border-rose-200 cursor-pointer"
+                                            className="w-full min-h-[44px] py-2.5 bg-rose-50 text-rose-600 rounded-xl text-xs font-black tracking-wider uppercase text-center border border-rose-200 cursor-pointer"
                                             type="button"
                                         >
                                             Logout
@@ -686,7 +697,7 @@ const GovHeader = ({
                                 ) : (
                                     <button
                                         onClick={() => { onLoginClick(); setMobileOpen(false); }}
-                                        className="w-full py-2.5 bg-blue-600 text-white rounded-xl text-[9px] font-black uppercase tracking-widest text-center shadow-md shadow-blue-600/10"
+                                        className="w-full min-h-[44px] py-2.5 bg-blue-600 text-white rounded-xl text-xs font-black uppercase tracking-wider text-center shadow-md shadow-blue-600/10"
                                         type="button"
                                     >
                                         Log In / Register

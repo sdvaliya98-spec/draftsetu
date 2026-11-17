@@ -46,6 +46,17 @@ const HomePage = ({ currentUser, onNavigate, onLogin, templates = [], isAuthHydr
         return ['All', ...Array.from(cats)];
     }, [activeTemplates]);
 
+    const categoryCounts = React.useMemo(() => {
+        const counts = { All: activeTemplates.length };
+        activeTemplates.forEach(t => {
+            const c = t.category || 'General';
+            if (c && c !== 'Test / Dummy') {
+                counts[c] = (counts[c] || 0) + 1;
+            }
+        });
+        return counts;
+    }, [activeTemplates]);
+
     // Dynamic URL Resolver Helper
     const getTemplateUrl = (categoryName, targetTemplateId = null, searchKeywords = []) => {
         // 1. Direct active template ID match if provided
@@ -166,7 +177,7 @@ const HomePage = ({ currentUser, onNavigate, onLogin, templates = [], isAuthHydr
                         </h2>
                         
                         <p className="text-sm sm:text-base text-slate-300 max-w-xl leading-relaxed font-semibold">
-                            વેચાણ દસ્તાવેજ, બાનાખત, સોગંદનામું અને અન્ય કાનૂની દસ્તાવેજો માટે તૈયાર Templates પસંદ કરો, માહિતી भरो અને DOCX/PDF Document તૈયાર કરો.
+                            વેચાણ દસ્તાવેજ, બાનાખત, સોગંદનામું અને અન્ય કાનૂની દસ્તાવેજો માટે તૈયાર Templates પસંદ કરો, માહિતી ભરો અને DOCX/PDF Document તૈયાર કરો.
                         </p>
                         
                         {/* Primary & Secondary CTA Buttons */}
@@ -377,7 +388,7 @@ const HomePage = ({ currentUser, onNavigate, onLogin, templates = [], isAuthHydr
                                         માહિતી દાખલ કરો
                                     </h3>
                                     <p className="text-xs text-slate-500 leading-relaxed font-semibold mt-2">
-                                        Document માટે જરૂરી માહિતી भरो
+                                        Document માટે જરૂરી માહિતી ભરો
                                     </p>
                                 </div>
                             </div>
@@ -475,38 +486,58 @@ const HomePage = ({ currentUser, onNavigate, onLogin, templates = [], isAuthHydr
                     </div>
 
                     {/* Dynamic Category Filter Pills */}
-                    <div className="flex flex-col md:flex-row justify-between items-center gap-4 bg-white p-4 sm:p-6 rounded-[28px] border border-slate-200 shadow-sm">
-                        <div className="flex items-center gap-2 overflow-x-auto w-full md:w-auto py-1 custom-scrollbar">
-                            <span className="text-xs font-black text-slate-400 uppercase tracking-widest shrink-0 mr-1 font-sans hidden sm:inline-block">
-                                Categories:
-                            </span>
-                            {availableCategories.map(cat => (
-                                <button
-                                    key={cat}
-                                    type="button"
-                                    onClick={() => setSelectedCategory(cat)}
-                                    className={`px-4 py-2 rounded-xl text-xs font-black transition-all shrink-0 cursor-pointer font-sans ${selectedCategory === cat ? 'bg-blue-900 text-white shadow-md shadow-blue-900/20' : 'bg-slate-100 hover:bg-slate-200 text-slate-600'}`}
+                    <div className="flex flex-col gap-3 bg-white p-4 sm:p-6 rounded-[28px] border border-slate-200 shadow-sm">
+                        <div className="flex flex-col md:flex-row justify-between items-center gap-4">
+                            <div className="flex items-center gap-2 overflow-x-auto w-full md:w-auto py-1 custom-scrollbar">
+                                <span className="text-xs font-black text-slate-400 uppercase tracking-widest shrink-0 mr-1 font-sans hidden sm:inline-block">
+                                    Categories:
+                                </span>
+                                {availableCategories.map(cat => (
+                                    <button
+                                        key={cat}
+                                        type="button"
+                                        onClick={() => setSelectedCategory(cat)}
+                                        className={`px-4 py-2.5 min-h-[44px] rounded-xl text-xs font-black transition-all shrink-0 cursor-pointer font-sans ${selectedCategory === cat ? 'bg-blue-900 text-white shadow-md shadow-blue-900/20' : 'bg-slate-100 hover:bg-slate-200 text-slate-600'}`}
+                                    >
+                                        {cat} <span className={`ml-1 text-[11px] font-bold ${selectedCategory === cat ? 'text-blue-200' : 'text-slate-400'}`}>({categoryCounts[cat] || 0})</span>
+                                    </button>
+                                ))}
+                            </div>
+
+                            {/* Dropdown for Mobile / Direct Select */}
+                            <div className="flex items-center gap-3 w-full md:w-auto shrink-0">
+                                <label htmlFor="homepage-category-select" className="text-xs font-black text-slate-400 uppercase tracking-widest md:hidden font-sans">
+                                    Filter:
+                                </label>
+                                <select
+                                    id="homepage-category-select"
+                                    aria-label="દસ્તાવેજ શ્રેણી પસંદ કરો (Filter templates by category)"
+                                    value={selectedCategory}
+                                    onChange={e => setSelectedCategory(e.target.value)}
+                                    className="w-full md:w-56 px-4 py-2.5 min-h-[44px] bg-slate-50 border border-slate-200 rounded-xl focus:ring-4 focus:ring-blue-500/10 focus:border-blue-500 outline-none transition-all font-bold text-slate-700 font-sans text-xs"
                                 >
-                                    {cat}
-                                </button>
-                            ))}
+                                    {availableCategories.map(cat => (
+                                        <option key={cat} value={cat}>{cat} ({categoryCounts[cat] || 0})</option>
+                                    ))}
+                                </select>
+                            </div>
                         </div>
 
-                        {/* Dropdown for Mobile / Direct Select */}
-                        <div className="flex items-center gap-3 w-full md:w-auto shrink-0">
-                            <label className="text-xs font-black text-slate-400 uppercase tracking-widest md:hidden font-sans">
-                                Filter:
-                            </label>
-                            <select
-                                value={selectedCategory}
-                                onChange={e => setSelectedCategory(e.target.value)}
-                                className="w-full md:w-52 px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-4 focus:ring-blue-500/10 focus:border-blue-500 outline-none transition-all font-bold text-slate-700 font-sans text-xs"
-                            >
-                                {availableCategories.map(cat => (
-                                    <option key={cat} value={cat}>{cat}</option>
-                                ))}
-                            </select>
-                        </div>
+                        {(searchQuery.trim() || selectedCategory !== 'All') && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-slate-100 text-xs">
+                                <span id="homepage-filter-summary" className="font-bold text-slate-600">
+                                    કુલ પરિણામો (Showing): <strong className="text-blue-900">{filteredTemplates.length}</strong> / {activeTemplates.length} નમૂનાઓ
+                                </span>
+                                <button
+                                    type="button"
+                                    id="btn-reset-homepage-filters"
+                                    onClick={() => { setSelectedCategory('All'); setSearchQuery(''); }}
+                                    className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition cursor-pointer"
+                                >
+                                    ✕ બધા જુઓ (Reset Filter)
+                                </button>
+                            </div>
+                        )}
                     </div>
 
                     {/* Dynamic Active Templates Grid */}
@@ -519,7 +550,12 @@ const HomePage = ({ currentUser, onNavigate, onLogin, templates = [], isAuthHydr
                                     <div 
                                         key={t.id} 
                                         data-template-id={t.template_id || t.id}
-                                        className="template-card border rounded-[28px] p-6 flex flex-col justify-between transition-all duration-300 hover:-translate-y-2 hover:shadow-xl hover:shadow-slate-200/50 bg-white group border-indigo-100 hover:border-indigo-300"
+                                        onClick={(e) => {
+                                            if (e.ctrlKey || e.metaKey || e.shiftKey) return;
+                                            if (e.target.closest('a, button')) return;
+                                            onNavigate(`templates/${slug}`);
+                                        }}
+                                        className="template-card cursor-pointer border rounded-[28px] p-6 flex flex-col justify-between transition-all duration-300 hover:-translate-y-2 hover:shadow-xl hover:shadow-slate-200/50 bg-white group border-indigo-100 hover:border-indigo-300"
                                     >
                                         <div>
                                             <div className="flex justify-between items-start mb-4">
@@ -926,7 +962,7 @@ const HomePage = ({ currentUser, onNavigate, onLogin, templates = [], isAuthHydr
                                     <span className="text-white">Secure Login</span>
                                 </div>
                                 <p className="text-[11px] text-slate-300 font-semibold leading-relaxed">
-                                    ઓટીપી / પાસવર્ડ સુરક્ષા સાથે એકાઉન્ટ ઓથેન્ટિકેશન.
+                                    Google Sign-In અને પાસવર્ડ સુરક્ષા સાથે સુરક્ષિત એકાઉન્ટ ઓથેન્ટિકેશન.
                                 </p>
                             </div>
 

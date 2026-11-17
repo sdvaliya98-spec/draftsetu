@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { getHumanFieldLabel, getFieldPlaceholder } from '../utils/formUtils.js';
 
 const syncNestedIndices = (list, parentIndexStr = '') => {
     if (!Array.isArray(list)) return [];
@@ -89,7 +90,7 @@ const NestedRepeaterNode = React.memo(({ node, fields, onUpdate, onRemove, onDup
     const nodeLabel = node.name || `વારસદાર / સભ્ય (Member) ${node.index}`;
 
     return (
-        <div className="nested-node-container relative pl-6 border-l border-slate-200 mt-3 first:mt-0">
+        <div className="nested-node-container relative pl-3 sm:pl-6 border-l border-slate-200 mt-3 first:mt-0">
             {/* Tree Connector Line */}
             <div className="absolute left-0 top-0 bottom-0 w-6 flex items-start pointer-events-none">
                 <div className="w-4 h-6 border-b border-slate-200 border-l rounded-bl-lg"></div>
@@ -168,8 +169,7 @@ const NestedRepeaterNode = React.memo(({ node, fields, onUpdate, onRemove, onDup
                         if (!fieldError && isFieldRequired && (!node[f.name] || String(node[f.name]).trim() === '') && showRequiredErrors) {
                             fieldError = "Required";
                         }
-                        const readableLabel = (REPEATER_FIELD_LABELS && REPEATER_FIELD_LABELS[f.name.toLowerCase()])
-                            || f.name.replace(/_/g, ' ').toUpperCase();
+                        const readableLabel = getHumanFieldLabel(f.name, fieldConfig);
 
                         const pathStr = `${groupName}.${absolutePath.join('.children.')}.${f.name}`;
                         const parsedOptions = window.parseOptionsList
@@ -188,7 +188,7 @@ const NestedRepeaterNode = React.memo(({ node, fields, onUpdate, onRemove, onDup
                                 disabled={isLocked || isAutoWordField}
                                 error={fieldError}
                                 required={isFieldRequired}
-                                placeholder={`Enter ${readableLabel}...`}
+                                placeholder={getFieldPlaceholder(f.name, readableLabel, fType)}
                                 path={pathStr}
                             />
                         );
@@ -308,13 +308,13 @@ const NestedRepeater = React.memo(({ name, fields, data, setData, isLocked, show
     return (
         <div className="mb-8 border border-slate-200 rounded-[24px] bg-white shadow-sm overflow-hidden animate-modal">
             {/* Header */}
-            <div className="flex justify-between items-center px-6 py-4 bg-slate-50 border-b border-slate-200">
-                <div className="flex items-center gap-3">
-                    <span className="text-2xl">{titleInfo.icon}</span>
+            <div className="flex flex-wrap justify-between items-center gap-2 px-4 py-3 sm:px-6 sm:py-4 bg-slate-50 border-b border-slate-200">
+                <div className="flex items-center gap-2.5 sm:gap-3">
+                    <span className="text-xl sm:text-2xl">{titleInfo.icon}</span>
                     <div>
                         <h3 className="font-black text-slate-800 text-sm tracking-tight">{titleInfo.gu}</h3>
-                        <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mt-0.5 font-sans">
-                            {name.replace(/_/g, ' ')} Nested Tree
+                        <p className="text-[11px] font-semibold text-slate-500 mt-0.5 font-sans">
+                            ક્રમબદ્ધ વિગતો (Family / Hierarchy Details)
                         </p>
                     </div>
                 </div>
@@ -322,18 +322,18 @@ const NestedRepeater = React.memo(({ name, fields, data, setData, isLocked, show
                     type="button"
                     onClick={addItem}
                     disabled={isLocked}
-                    className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-xl text-xs font-black tracking-wider transition-all disabled:opacity-50 flex items-center gap-1.5 shadow-md active:scale-95 font-sans"
+                    className="bg-blue-600 hover:bg-blue-700 text-white px-3.5 py-2 rounded-xl text-xs font-black tracking-wider transition-all disabled:opacity-50 flex items-center gap-1.5 shadow-md active:scale-95 font-sans min-h-[38px]"
                 >
-                    <span>+ Add Root Member</span>
+                    <span>+ મુખ્ય સભ્ય ઉમેરો (Add Root)</span>
                 </button>
             </div>
 
             {/* Tree Container */}
-            <div className="p-6 bg-slate-50/30">
+            <div className="p-3 sm:p-6 bg-slate-50/30">
                 <div className="space-y-4">
                     {list.length === 0 && (
-                        <div className="py-8 text-center text-xs font-semibold text-slate-400 font-sans">
-                            No members added yet. Click &quot;+ Add Root Member&quot; to add.
+                        <div className="py-6 text-center text-xs font-semibold text-slate-500 font-sans">
+                            હજી કોઈ સભ્ય ઉમેરેલ નથી. શરૂ કરવા &quot;+ મુખ્ય સભ્ય ઉમેરો&quot; પર ક્લિક કરો.
                         </div>
                     )}
                     {list.map((node, idx) => (
@@ -354,12 +354,6 @@ const NestedRepeater = React.memo(({ name, fields, data, setData, isLocked, show
                         />
                     ))}
                 </div>
-
-                {list.length === 0 && (
-                    <div className="text-center py-6 text-slate-400 text-xs italic bg-slate-50/50">
-                        No family tree nodes added. Click "+ Add Root Member" above.
-                    </div>
-                )}
             </div>
         </div>
     );
