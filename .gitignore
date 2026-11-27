@@ -13,6 +13,8 @@ backend/.env
 *.db
 *.db-shm
 *.db-wal
+*.sqlite
+*.sqlite3
 *.dump
 database.db
 document_system.db
@@ -91,3 +93,13 @@ scripts/test_*.py
 docs/*_tmp*.pdf
 docs/*_v2*.pdf
 docs/*_Updated*.pdf
+
+# --- Backups, Test PDFs, Audit Outputs & Secrets ---
+*.bak*
+scripts/ui_test_*.pdf
+audit_results.json
+output/
+project_audit/
+*.pem
+*.key
+credentials*.json

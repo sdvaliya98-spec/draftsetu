@@ -9,6 +9,7 @@ import './TemplateAnalyticsDetail.jsx';
 import './ActivityLogs.jsx';
 import AdminDashboard from './AdminDashboard.jsx';
 import AdminWalletPanel from './AdminWalletPanel.jsx';
+import AdminJantriPanel from './AdminJantriPanel.jsx';
 import { showConfirmDialog, showAlertDialog } from './CustomDialog.jsx';
 import { extractTelegramUrl, DRAFTSETU_TELEGRAM_GROUP_URL, isPlaceholderTelegram } from '../pages/StaticPageView.jsx';
 
@@ -3178,6 +3179,7 @@ const AdminPanel = ({ onClose, currentUser, templates, dbTemplates, onEditTempla
         { id: 'users', icon: <UserIcon />, label: 'Users' },
         { id: 'all-documents', icon: <FileTextIcon />, label: 'All Documents' },
         { id: 'templates', icon: <VariableIcon />, label: 'Templates' },
+        { id: 'jantri', icon: <FileTextIcon />, label: 'Jantri Management' },
         { id: 'payments', icon: <CreditCardIcon />, label: 'Payments' },
         { id: 'wallets', icon: <DatabaseIcon />, label: 'Wallet Management' },
         { id: 'menu', icon: <MenuIcon />, label: 'Menu Builder' },
@@ -3243,6 +3245,12 @@ const AdminPanel = ({ onClose, currentUser, templates, dbTemplates, onEditTempla
                             onDeleteLocalTemplate={onDeleteLocalTemplate}
                             onTemplatesUpdate={onTemplatesUpdate}
                             onMenuUpdate={onMenuUpdate}
+                            refreshTrigger={refreshTrigger}
+                        />
+                    )}
+                    {tab === 'jantri' && (
+                        <AdminJantriPanel
+                            token={localStorage.getItem('authToken')}
                             refreshTrigger={refreshTrigger}
                         />
                     )}

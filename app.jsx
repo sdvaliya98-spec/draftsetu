@@ -7,6 +7,7 @@ import StaticPageView from './src/pages/StaticPageView.jsx';
 import PrivacyPolicyPage from './src/pages/PrivacyPolicyPage.jsx';
 import TermsOfServicePage from './src/pages/TermsOfServicePage.jsx';
 import TemplateLandingPage from './src/pages/TemplateLandingPage.jsx';
+import JantriCustomerView from './src/pages/JantriCustomerView.jsx';
 import { trackPageView, trackEvent } from './src/utils/analytics.js';
 import { getTemplateSlug, findTemplateBySlug } from './src/utils/slugUtils.js';
 
@@ -22,7 +23,7 @@ const getErrorMessage = async (res) => {
 };
 
 // Clean public static pages for SEO & clean routing
-export const CLEAN_STATIC_PAGES = ['non-agricultural', 'user-guide', 'faqs', 'heirship', 'relinquishment', 'contact'];
+export const CLEAN_STATIC_PAGES = ['non-agricultural', 'user-guide', 'faqs', 'heirship', 'relinquishment', 'contact', 'jantri'];
 
 // --- Main App Component ---
 
@@ -137,6 +138,7 @@ const App = () => {
             if (path === '/privacy-policy') return 'privacy-policy';
             if (path === '/terms-of-service') return 'terms-of-service';
             if (path === '/document-services' || path === '/documents-services') return 'document-services';
+            if (path === '/jantri') return 'jantri';
             if (CLEAN_STATIC_PAGES.includes(path.slice(1))) return 'page';
             if (path.startsWith('/templates/')) {
                 const slug = path.slice(11).trim().replace(/\/+$/, '');
@@ -1034,6 +1036,10 @@ const App = () => {
                 setCurrentView('document-services');
                 setCurrentPageSlug('');
                 setCurrentTemplateSlug('');
+            } else if (path === '/jantri') {
+                setCurrentView('jantri');
+                setCurrentPageSlug('jantri');
+                setCurrentTemplateSlug('');
             } else if (CLEAN_STATIC_PAGES.includes(path.slice(1))) {
                 const cleanSlug = path.slice(1);
                 setCurrentView('page');
@@ -1335,6 +1341,17 @@ const App = () => {
             setCurrentTemplateSlug('');
             if (window.location.pathname !== '/') {
                 window.history.pushState({ view: 'page', slug: legacySlug }, '', '/');
+            }
+            window.scrollTo({ top: 0, behavior: 'instant' });
+            return;
+        }
+
+        if (normalizedNav === 'jantri' || normalizedNav === 'page:jantri') {
+            setCurrentView('jantri');
+            setCurrentPageSlug('jantri');
+            setCurrentTemplateSlug('');
+            if (window.location.pathname !== '/jantri') {
+                window.history.pushState({ view: 'jantri', slug: 'jantri' }, '', '/jantri');
             }
             window.scrollTo({ top: 0, behavior: 'instant' });
             return;
@@ -2008,6 +2025,11 @@ const App = () => {
                     {currentView === 'page' && (
                         <div className="flex-1 overflow-y-auto">
                             <StaticPageView slug={currentPageSlug} onNavigate={handleNavigate} />
+                        </div>
+                    )}
+                    {currentView === 'jantri' && (
+                        <div className="flex-1 overflow-y-auto">
+                            <JantriCustomerView onNavigate={handleNavigate} />
                         </div>
                     )}
                     {currentView === 'document-services' && (

@@ -171,3 +171,25 @@ def get_admin_user(current_user: models.User = Depends(get_current_user)):
         raise HTTPException(status_code=403, detail="Admin access required")
     return current_user
 
+
+def get_jantri_publisher_user(current_user: models.User = Depends(get_admin_user)):
+    """
+    Verifies from the authenticated backend user record that the caller is:
+    1) an active, authenticated administrator (is_admin=True, is_active=True),
+    2) holds an explicit admin/superadmin role, AND
+    3) holds explicit Jantri publishing permission (can_publish_jantri=True).
+    Never trusts frontend Admin Mode or localStorage, and never blocks by username prefix.
+    """
+    user_role = (getattr(current_user, "role", None) or "").strip().lower()
+    if user_role not in ("admin", "superadmin"):
+        raise HTTPException(
+            status_code=403,
+            detail="જંત્રી પ્રકાશન માટે સત્તાવાર એડમિન ભૂમિકા (Administrator Role) ફરજિયાત છે."
+        )
+    if not bool(getattr(current_user, "can_publish_jantri", False)):
+        raise HTTPException(
+            status_code=403,
+            detail="આ એડમિન એકાઉન્ટને જંત્રી પ્રકાશનની પરવાનગી (Jantri Publish Permission) આપવામાં આવેલ નથી."
+        )
+    return current_user
+

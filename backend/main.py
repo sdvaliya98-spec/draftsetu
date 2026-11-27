@@ -29,7 +29,7 @@ load_dotenv()
 
 # Local Imports
 from backend import models, database
-from backend.routers import auth, documents, templates, menu, pages, admin, demo_datasets, wallet
+from backend.routers import auth, documents, templates, menu, pages, admin, demo_datasets, wallet, jantri
 
 # Configure logging
 logging.basicConfig(
@@ -57,6 +57,27 @@ async def lifespan(app: FastAPI):
     # 2. Cleanup Old Files
     cleanup_old_outputs(days=7)
     cleanup_temp_previews(all_files=True)
+    
+    # 2.5 Jantri Scan Job Startup Recovery
+    try:
+        with database.SessionLocal() as recovery_db:
+            stuck_jobs = recovery_db.query(models.JantriScanJob).filter(
+                models.JantriScanJob.status.in_(["PROCESSING", "PENDING"])
+            ).all()
+            for j in stuck_jobs:
+                logger.warning(f"⚠️ Startup Recovery: Jantri scan job {j.job_id} was interrupted in state {j.status}. Setting to INTERRUPTED.")
+                j.status = "INTERRUPTED"
+                j.error_message = "સર્વર પુનઃપ્રારંભ થવાના કારણે સ્કેનિંગ અટકી ગયેલ છે. કૃપા કરીને પુનઃ સ્કેન કરો. (Job was interrupted by server restart)"
+            stuck_docs = recovery_db.query(models.JantriDocument).filter(
+                models.JantriDocument.scan_status == "SCANNING"
+            ).all()
+            for d in stuck_docs:
+                d.scan_status = "INTERRUPTED"
+            recovery_db.commit()
+            if stuck_jobs or stuck_docs:
+                logger.info(f"✅ Jantri startup recovery completed: {len(stuck_jobs)} jobs updated.")
+    except Exception as rec_err:
+        logger.warning(f"⚠️ Jantri startup recovery warning: {rec_err}")
     
     # Directory Diagnostics
     logger.info("--- Directory Diagnostics ---")
@@ -242,15 +263,38 @@ async def log_requests(request: Request, call_next):
         )
 
 # Middleware: CORS
-# Hardened CORS: allow_credentials=True cannot be used with allow_origins=["*"]
-# Since we use Bearer tokens (Authorization header), we don't strictly need allow_credentials=True.
-# However, many browsers are sensitive to this.
+# Hardened CORS with exact allowed origins and credentials support
+# (Prevents browser "Failed to fetch" error caused by wildcard origins when credentials: 'include' is used)
+_configured_origins = [
+    "http://localhost:5500",
+    "http://127.0.0.1:5500",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    "http://localhost:8080",
+    "http://127.0.0.1:8080",
+    "http://localhost:8000",
+    "http://127.0.0.1:8000",
+    "https://draftsetu.com",
+    "https://www.draftsetu.com",
+    "https://thelegalsetu.com",
+    "https://www.thelegalsetu.com",
+]
+
+for _orig in (settings.CORS_ORIGINS or []):
+    if _orig != "*" and _orig not in _configured_origins:
+        _configured_origins.append(_orig)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"] if settings.CORS_ORIGINS == ["*"] else settings.CORS_ORIGINS,
-    allow_credentials=False if settings.CORS_ORIGINS == ["*"] else True,
-    allow_methods=["*"],
+    allow_origins=_configured_origins,
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH", "HEAD"],
     allow_headers=["*"],
+    expose_headers=["Content-Disposition", "Content-Length"],
+    max_age=600,
 )
 
 # Health & Debug Routes
@@ -390,6 +434,7 @@ Allow: /terms-of-service
 Allow: /non-agricultural
 Allow: /user-guide
 Allow: /faqs
+Allow: /jantri
 Allow: /heirship
 Allow: /relinquishment
 Allow: /contact
@@ -413,6 +458,8 @@ app.include_router(pages.router, prefix="/api")
 app.include_router(admin.router, prefix="/api")
 app.include_router(demo_datasets.router, prefix="/api")
 app.include_router(wallet.router, prefix="/api")
+app.include_router(jantri.router, prefix="/api")
+app.include_router(jantri.admin_router, prefix="/api")
 
 # Global Exception Handler (Final Catch-All)
 @app.exception_handler(Exception)

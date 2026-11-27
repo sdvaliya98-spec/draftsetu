@@ -336,6 +336,24 @@ def ensure_schema_up_to_date():
                         except Exception as idx_err:
                             logger.warning(f"Could not create index {idx_name}: {idx_err}")
 
+        if "users" in table_names:
+            user_cols = [col["name"] for col in inspector.get_columns("users")]
+            with engine.begin() as conn:
+                if "role" not in user_cols:
+                    conn.execute(text("ALTER TABLE users ADD COLUMN role VARCHAR NOT NULL DEFAULT 'user'"))
+                if "can_publish_jantri" not in user_cols:
+                    conn.execute(text("ALTER TABLE users ADD COLUMN can_publish_jantri BOOLEAN NOT NULL DEFAULT 0"))
+                    # Grant role='admin' and can_publish_jantri=1 only to verified primary admin id=1 (never to automated test_* accounts)
+                    conn.execute(text("UPDATE users SET role='admin', can_publish_jantri=1 WHERE id = 1 AND is_admin = 1"))
+
+        if "jantri_audit_logs" in table_names:
+            jal_cols = [col["name"] for col in inspector.get_columns("jantri_audit_logs")]
+            with engine.begin() as conn:
+                if "performed_by_id" not in jal_cols:
+                    conn.execute(text("ALTER TABLE jantri_audit_logs ADD COLUMN performed_by_id INTEGER"))
+                if "performed_by_role" not in jal_cols:
+                    conn.execute(text("ALTER TABLE jantri_audit_logs ADD COLUMN performed_by_role VARCHAR"))
+
         logger.info("✅ Schema check completed successfully.")
     except Exception as e:
         logger.error(f"❌ Schema check failed: {e}")
