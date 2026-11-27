@@ -2585,6 +2585,26 @@ def admin_retry_document(
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found.")
 
+    protected_count = (
+        db.query(models.JantriVillageMapping)
+        .filter(
+            models.JantriVillageMapping.document_id == doc.id,
+            or_(
+                models.JantriVillageMapping.is_published == True,
+                models.JantriVillageMapping.approval_status == "Approved",
+            ),
+        )
+        .count()
+    )
+    if protected_count > 0:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Document #{doc.id} contains {protected_count} approved or published mapping(s) "
+                "and cannot be retried until a separately reviewed safe-rescan procedure is available."
+            ),
+        )
+
     new_job_id = start_async_jantri_scan(doc.id)
     return {
         "success": True,

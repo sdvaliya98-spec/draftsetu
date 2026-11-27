@@ -461,16 +461,19 @@ def extract_page_metadata(
     # Pattern B2: District & Taluka from Agriculture ASR
     if not data["raw_district"] or not data["raw_taluka"]:
         for i, l in enumerate(lines[:6]):
-            dist_legacy_m = re.match(r"^([A-Z\u0A80-\u0AFF]{3,25})\s*HL<,F", l)
+            dist_legacy_m = re.match(r"^([A-Z\u0A80-\u0AFF][A-Z\u0A80-\u0AFF\s]{2,35}?)\s*HL<,F", l)
             if dist_legacy_m:
                 data["raw_district"] = clean_val(dist_legacy_m.group(1))
                 for sub_l in lines[i+1:i+4]:
-                    if "Page" in sub_l:
+                    sub_s = sub_l.strip()
+                    if not sub_s or "Page" in sub_s or re.search(r"\d", sub_s):
                         continue
-                    m_tal_cand = re.match(r"^([A-Z\u0A80-\u0AFF]{3,25})$", sub_l.strip())
-                    if m_tal_cand and not is_noise(m_tal_cand.group(1)):
-                        data["raw_taluka"] = clean_val(m_tal_cand.group(1))
-                        break
+                    m_tal_cand = re.match(r"^([A-Z\u0A80-\u0AFF][A-Z\u0A80-\u0AFF\s\-]{2,45})$", sub_s)
+                    if m_tal_cand:
+                        cand_t = clean_val(m_tal_cand.group(1))
+                        if cand_t and not is_noise(cand_t) and is_valid_village_candidate(cand_t):
+                            data["raw_taluka"] = cand_t
+                            break
                 break
 
     return data
@@ -478,6 +481,18 @@ def extract_page_metadata(
 
 def _normalize_match_token(val: Optional[str]) -> str:
     return re.sub(r"\s+", " ", (val or "").strip()).lower()
+
+
+def _compact_taluka_token(val: Optional[str]) -> str:
+    """Normalizes spaces and hyphens for exact multi-word/hyphenated taluka matching."""
+    return re.sub(r"[\s\-]+", "", (val or "").strip().lower())
+
+
+# Verified official spelling variants (compact lowercase) -> canonical compact lowercase
+VERIFIED_TALUKA_EQUIVALENTS = {
+    "lilia": "liliya",
+    "liliya": "lilia",
+}
 
 
 def _matches_aliases(aliases_val: Optional[str], candidate: str) -> bool:
@@ -540,14 +555,24 @@ def resolve_district_and_taluka(
             taluka = exact[0]
             tal_match = "DUPLICATE"
         else:
-            alias_hits = [t for t in candidates if _matches_aliases(t.aliases, clean_t)]
-            if alias_hits:
-                taluka = alias_hits[0]
-                tal_match = "ALIAS"
+            compact_clean = _compact_taluka_token(clean_t)
+            equiv_clean = VERIFIED_TALUKA_EQUIVALENTS.get(compact_clean)
+            compact_hits = [
+                t for t in candidates
+                if _compact_taluka_token(t.name_gu) == compact_clean
+                or _compact_taluka_token(t.name_en) == compact_clean
+                or (equiv_clean and _compact_taluka_token(t.name_en) == equiv_clean)
+            ]
+            if len(compact_hits) == 1:
+                taluka = compact_hits[0]
+                tal_match = "EXACT"
+            elif len(compact_hits) > 1:
+                taluka = compact_hits[0]
+                tal_match = "DUPLICATE"
             else:
-                partial = [t for t in candidates if clean_t.lower() in (t.name_en or "").lower() or clean_t in (t.name_gu or "")]
-                if partial:
-                    taluka = partial[0]
+                alias_hits = [t for t in candidates if _matches_aliases(t.aliases, clean_t)]
+                if alias_hits:
+                    taluka = alias_hits[0]
                     tal_match = "ALIAS"
                 else:
                     tal_match = "NEW"
@@ -883,6 +908,10 @@ def run_jantri_pdf_scan(document_id: int, job_id: str, max_pages: Optional[int] 
         db.flush()
 
         detected_villages_count = 0
+        mappings_created = 0
+        groups_skipped = 0
+        unresolved_talukas: List[str] = []
+        staging_candidates_count = 0
         default_cat_id = doc.category_id or 1
         fallback_dist_id = doc.district_id
 
@@ -893,13 +922,14 @@ def run_jantri_pdf_scan(document_id: int, job_id: str, max_pages: Optional[int] 
 
             # Queue Taluka candidate if NEW, ALIAS, or DUPLICATE
             if grp["taluka"] and grp["taluka"] != "અજ્ઞાત" and tal_match in ("NEW", "ALIAS", "DUPLICATE"):
-                queue_staging_candidate(
+                if queue_staging_candidate(
                     db, doc.id, job_id, "TALUKA",
                     grp["taluka"], grp["taluka"],
                     dist_obj.id if dist_obj else fallback_dist_id,
                     tal_obj.id if tal_obj else None,
                     tal_match,
-                )
+                ):
+                    staging_candidates_count += 1
 
             # Queue Local Body candidate if detected
             lb_obj = None
@@ -949,6 +979,10 @@ def run_jantri_pdf_scan(document_id: int, job_id: str, max_pages: Optional[int] 
             grp_area = grp.get("area_type", doc_area_type or "RURAL")
             # Rural mappings require a resolved Taluka; Nagarpalika/Corporation may use taluka_id=NULL with local_body
             if not tal_obj and (grp_area == "RURAL" or not lb_name):
+                groups_skipped += 1
+                raw_t_val = (grp.get("taluka") or "").strip()
+                if raw_t_val and raw_t_val not in unresolved_talukas:
+                    unresolved_talukas.append(raw_t_val)
                 continue
 
             printed_str = ", ".join(grp["printed_pages"]) if grp["printed_pages"] else None
@@ -988,24 +1022,43 @@ def run_jantri_pdf_scan(document_id: int, job_id: str, max_pages: Optional[int] 
                 notes=grp["notes"]
             )
             db.add(mapping)
+            mappings_created += 1
 
         # Step 4: Finalize Job and Document Status
         job.progress_percent = 100
         job.current_page = total_pages
         job.detected_villages_count = detected_villages_count
-        job.status = "COMPLETED"
         job.completed_at = datetime.now(timezone.utc)
-
-        doc.scan_status = "COMPLETED"
         doc.scanned_pages = total_pages
         doc.updated_at = datetime.now(timezone.utc)
-        db.commit()
 
-        logger.info(f"[JantriScan] Completed Job {job_id}: {total_pages} pages, {len(groups)} mappings, {detected_villages_count} unique villages.")
+        if mappings_created == 0:
+            unresolved_summary = ", ".join(unresolved_talukas[:10]) if unresolved_talukas else "None"
+            err_msg = (
+                f"Zero mappings persisted from {len(groups)} groups "
+                f"(skipped={groups_skipped}, staging={staging_candidates_count}, "
+                f"unresolved_talukas=[{unresolved_summary}])."
+            )
+            job.status = "FAILED"
+            job.error_message = err_msg
+            doc.scan_status = "FAILED"
+            logger.warning(f"[JantriScan] Job {job_id} finished with 0 mappings: {err_msg}")
+        else:
+            job.status = "COMPLETED"
+            job.error_message = None
+            doc.scan_status = "COMPLETED"
+            logger.info(
+                f"[JantriScan] Completed Job {job_id}: {total_pages} pages, "
+                f"{mappings_created} mappings created ({groups_skipped} skipped), "
+                f"{detected_villages_count} unique villages."
+            )
+
+        db.commit()
 
     except Exception as e:
         logger.error(f"[JantriScan] Fatal error during job {job_id}: {e}", exc_info=True)
         try:
+            db.rollback()
             job = db.query(JantriScanJob).filter_by(job_id=job_id).first()
             if job:
                 job.status = "FAILED"
@@ -1016,6 +1069,7 @@ def run_jantri_pdf_scan(document_id: int, job_id: str, max_pages: Optional[int] 
                 doc.scan_status = "FAILED"
             db.commit()
         except Exception as rollback_err:
+            db.rollback()
             logger.error(f"[JantriScan] Error updating failure state: {rollback_err}")
     finally:
         db.close()
