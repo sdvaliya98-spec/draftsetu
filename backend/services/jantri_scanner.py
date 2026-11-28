@@ -129,6 +129,14 @@ def clean_val(v: Optional[str]) -> Optional[str]:
     v = re.sub(r"\s+", " ", v).strip()
     return v if v else None
 
+
+def preserve_pdf_text(v: Optional[str]) -> Optional[str]:
+    """Preserves exact PDF-printed text (hyphens, parentheses, slashes, dots, commas), collapsing only whitespace."""
+    if not v:
+        return None
+    v = re.sub(r"\s+", " ", v).strip(" \t\r\n:;")
+    return v if v else None
+
 def is_noise(line: str) -> bool:
     """Returns True if the line consists mostly of boilerplate noise tokens."""
     l = line.lower()
@@ -414,32 +422,32 @@ def extract_page_metadata(
         data["detected_category_hint"] = "AGRICULTURE"
         data["category_flags"] = "AGRICULTURE"
 
-    dist_m = re.search(r"(?:જિલ્લાનું\s*નામ|જિલ્લો|District(?:\s*Name)?)\s*[:\-]\s*([A-Za-z\u0A80-\u0AFF\s]{2,40})", page_text, re.IGNORECASE)
+    dist_m = re.search(r"(?:જિલ્લાનું\s*નામ|જિલ્લો|District(?:\s*Name)?)\s*[:\-]\s*([A-Za-z\u0A80-\u0AFF \t\.\-\(\)/,']{2,60})", page_text, re.IGNORECASE)
     if dist_m and not is_noise(dist_m.group(1)):
-        data["raw_district"] = clean_val(dist_m.group(1))
+        data["raw_district"] = preserve_pdf_text(dist_m.group(1))
 
-    tal_m = re.search(r"(?:તાલુકાનું\s*નામ|તાલુકો|Taluka(?:\s*Name)?|Sub[- ]*District)\s*[:\-]\s*([A-Za-z\u0A80-\u0AFF\s]{2,40})", page_text, re.IGNORECASE)
+    tal_m = re.search(r"(?:તાલુકાનું\s*નામ|તાલુકો|Taluka(?:\s*Name)?|Sub[- ]*District)\s*[:\-]\s*([A-Za-z\u0A80-\u0AFF \t\.\-\(\)/,']{2,60})", page_text, re.IGNORECASE)
     if tal_m and not is_noise(tal_m.group(1)):
-        data["raw_taluka"] = clean_val(tal_m.group(1))
+        data["raw_taluka"] = preserve_pdf_text(tal_m.group(1))
 
-    vil_m = re.search(r"(?:ગામનું\s*નામ|ગામ\s*નામ|ગામ|Village(?:\s*Name)?)\s*[:\-]\s*([A-Za-z\u0A80-\u0AFF\s]{2,40})", page_text, re.IGNORECASE)
+    vil_m = re.search(r"(?:ગામનું\s*નામ|ગામ\s*નામ|ગામ|Village(?:\s*Name)?)\s*[:\-]\s*([A-Za-z\u0A80-\u0AFF \t\.\-\(\)/,']{2,80})", page_text, re.IGNORECASE)
     if vil_m and not is_noise(vil_m.group(1)):
-        data["raw_village"] = clean_val(vil_m.group(1))
+        data["raw_village"] = preserve_pdf_text(vil_m.group(1))
 
     # Pattern A: Non-Agriculture ASR
     if not data["raw_village"]:
         for i, l in enumerate(lines[:8]):
-            m_vil_na = re.match(r"^([A-Z\u0A80-\u0AFF][A-Z\u0A80-\u0AFF\s\.\-\(\)/]{1,50}?)\s+(?:Rs\.\s*per|Rs\b|દર|રૂ\.)", l, re.IGNORECASE)
+            m_vil_na = re.match(r"^([A-Za-z\u0A80-\u0AFF][A-Za-z\u0A80-\u0AFF\s\.\-\(\)/,]{1,80}?)\s+(?:Rs\.\s*per|Rs\b|દર|રૂ\.)", l, re.IGNORECASE)
             if m_vil_na:
-                cand = clean_val(m_vil_na.group(1))
+                cand = preserve_pdf_text(m_vil_na.group(1))
                 if cand and not is_noise(cand):
                     data["raw_village"] = cand
                     if not data["raw_district"] and i >= 2:
                         for prev_line in lines[max(0, i-3):i]:
-                            dt_m = re.match(r"^([A-Z\u0A80-\u0AFF]{3,25})\s+([A-Z\u0A80-\u0AFF]{3,25})$", prev_line.strip())
+                            dt_m = re.match(r"^([A-Za-z\u0A80-\u0AFF]{3,25})\s+([A-Za-z\u0A80-\u0AFF]{3,25})$", prev_line.strip())
                             if dt_m:
-                                data["raw_district"] = clean_val(dt_m.group(1))
-                                data["raw_taluka"] = clean_val(dt_m.group(2))
+                                data["raw_district"] = preserve_pdf_text(dt_m.group(1))
+                                data["raw_taluka"] = preserve_pdf_text(dt_m.group(2))
                                 break
                     break
 
@@ -450,9 +458,9 @@ def extract_page_metadata(
                 for next_l in lines[i+1:i+6]:
                     if is_noise(next_l):
                         continue
-                    m_cand = re.match(r"^([A-Z\u0A80-\u0AFF][A-Z\u0A80-\u0AFF\s\.\-\(\)/]{1,50})$", next_l.strip())
+                    m_cand = re.match(r"^([A-Za-z\u0A80-\u0AFF][A-Za-z\u0A80-\u0AFF\s\.\-\(\)/,]{1,80})$", next_l.strip())
                     if m_cand:
-                        cand = clean_val(m_cand.group(1))
+                        cand = preserve_pdf_text(m_cand.group(1))
                         if cand and not is_noise(cand):
                             data["raw_village"] = cand
                             break
@@ -461,16 +469,16 @@ def extract_page_metadata(
     # Pattern B2: District & Taluka from Agriculture ASR
     if not data["raw_district"] or not data["raw_taluka"]:
         for i, l in enumerate(lines[:6]):
-            dist_legacy_m = re.match(r"^([A-Z\u0A80-\u0AFF][A-Z\u0A80-\u0AFF\s]{2,35}?)\s*HL<,F", l)
+            dist_legacy_m = re.match(r"^([A-Za-z\u0A80-\u0AFF][A-Za-z\u0A80-\u0AFF\s\.\-]{2,35}?)\s*HL<,F", l)
             if dist_legacy_m:
-                data["raw_district"] = clean_val(dist_legacy_m.group(1))
+                data["raw_district"] = preserve_pdf_text(dist_legacy_m.group(1))
                 for sub_l in lines[i+1:i+4]:
                     sub_s = sub_l.strip()
                     if not sub_s or "Page" in sub_s or re.search(r"\d", sub_s):
                         continue
-                    m_tal_cand = re.match(r"^([A-Z\u0A80-\u0AFF][A-Z\u0A80-\u0AFF\s\-]{2,45})$", sub_s)
+                    m_tal_cand = re.match(r"^([A-Za-z\u0A80-\u0AFF][A-Za-z\u0A80-\u0AFF\s\-\(\)/,\.]{2,60})$", sub_s)
                     if m_tal_cand:
-                        cand_t = clean_val(m_tal_cand.group(1))
+                        cand_t = preserve_pdf_text(m_tal_cand.group(1))
                         if cand_t and not is_noise(cand_t) and is_valid_village_candidate(cand_t):
                             data["raw_taluka"] = cand_t
                             break
@@ -947,74 +955,54 @@ def run_jantri_pdf_scan(document_id: int, job_id: str, max_pages: Optional[int] 
         fallback_dist_id = doc.district_id
 
         for grp in groups:
-            dist_obj, tal_obj, dist_match, tal_match = resolve_district_and_taluka(
-                db, grp["district"], grp["taluka"], fallback_dist_id
+            # Resolve District only; Taluka and Village are NEVER auto-matched (manual admin mapping)
+            dist_obj, _, dist_match, _ = resolve_district_and_taluka(
+                db, grp["district"], None, fallback_dist_id
             )
+            tal_obj = None
+            tal_match = "NEW"
 
-            # Queue Taluka candidate if NEW, ALIAS, or DUPLICATE
-            if grp["taluka"] and grp["taluka"] != "અજ્ઞાત" and tal_match in ("NEW", "ALIAS", "DUPLICATE"):
+            # Queue Taluka staging candidate with matched_master_id = NULL
+            if grp["taluka"] and grp["taluka"] != "અજ્ઞાત":
                 if queue_staging_candidate(
                     db, doc.id, job_id, "TALUKA",
                     grp["taluka"], grp["taluka"],
                     dist_obj.id if dist_obj else fallback_dist_id,
-                    tal_obj.id if tal_obj else None,
-                    tal_match,
+                    None,
+                    "NEW",
                 ):
                     staging_candidates_count += 1
 
-            # Queue Local Body candidate if detected
+            # Queue Local Body candidate if detected (no auto-master link)
             lb_obj = None
             lb_name = (grp.get("local_body") or "").strip()
             if lb_name and dist_obj:
-                lb_obj = db.query(JantriLocalBody).filter(
-                    JantriLocalBody.district_id == dist_obj.id,
-                    JantriLocalBody.is_deleted == False,
-                    ((JantriLocalBody.name_gu == lb_name) | (JantriLocalBody.name_en.ilike(lb_name)))
-                ).first()
-                if not lb_obj:
-                    queue_staging_candidate(
-                        db, doc.id, job_id, "LOCAL_BODY",
-                        lb_name, lb_name, dist_obj.id, None, "NEW",
-                    )
+                queue_staging_candidate(
+                    db, doc.id, job_id, "LOCAL_BODY",
+                    lb_name, lb_name, dist_obj.id, None, "NEW",
+                )
 
-            # Queue TP Scheme candidate if detected
+            # Queue TP Scheme candidate if detected (no auto-master link)
             tp_name = (grp.get("tp_scheme") or "").strip()
             if tp_name and dist_obj:
-                tp_obj = db.query(JantriTPScheme).filter(
-                    JantriTPScheme.district_id == dist_obj.id,
-                    JantriTPScheme.is_deleted == False,
-                    ((JantriTPScheme.name_gu == tp_name) | (JantriTPScheme.name_en.ilike(tp_name)))
-                ).first()
-                if not tp_obj:
-                    queue_staging_candidate(
-                        db, doc.id, job_id, "TP_SCHEME",
-                        tp_name, tp_name, tal_obj.id if tal_obj else dist_obj.id, None, "NEW",
-                    )
+                queue_staging_candidate(
+                    db, doc.id, job_id, "TP_SCHEME",
+                    tp_name, tp_name, dist_obj.id, None, "NEW",
+                )
 
             village_obj = None
-            v_match = "NEW"
             if grp["village"] != "અજ્ઞાત (Unidentified Page)":
-                if tal_obj:
-                    village_obj, v_match = match_existing_village(db, tal_obj, grp["village"])
-                if v_match in ("NEW", "ALIAS", "DUPLICATE"):
-                    queue_staging_candidate(
-                        db, doc.id, job_id, "VILLAGE",
-                        grp["village"], grp["village"],
-                        tal_obj.id if tal_obj else None,
-                        village_obj.id if village_obj else None,
-                        v_match,
-                    )
-                if village_obj:
-                    detected_villages_count += 1
+                if queue_staging_candidate(
+                    db, doc.id, job_id, "VILLAGE",
+                    grp["village"], grp["village"],
+                    None,
+                    None,
+                    "NEW",
+                ):
+                    staging_candidates_count += 1
+                detected_villages_count += 1
 
             grp_area = grp.get("area_type", doc_area_type or "RURAL")
-            # Rural mappings require a resolved Taluka; Nagarpalika/Corporation may use taluka_id=NULL with local_body
-            if not tal_obj and (grp_area == "RURAL" or not lb_name):
-                groups_skipped += 1
-                raw_t_val = (grp.get("taluka") or "").strip()
-                if raw_t_val and raw_t_val not in unresolved_talukas:
-                    unresolved_talukas.append(raw_t_val)
-                continue
 
             printed_str = ", ".join(grp["printed_pages"]) if grp["printed_pages"] else None
 
@@ -1028,9 +1016,9 @@ def run_jantri_pdf_scan(document_id: int, job_id: str, max_pages: Optional[int] 
             mapping = JantriVillageMapping(
                 document_id=doc.id,
                 district_id=dist_obj.id if dist_obj else (fallback_dist_id or 1),
-                taluka_id=tal_obj.id if tal_obj else None,
-                village_id=village_obj.id if village_obj else None,
-                local_body_id=lb_obj.id if lb_obj else None,
+                taluka_id=None,
+                village_id=None,
+                local_body_id=None,
                 area_type=grp_area,
                 area_sub_type=grp.get("area_sub_type") or ("TP_SCHEME" if grp_area == "CORPORATION" else ("LOCALITY" if grp_area == "NAGARPALIKA" else "VILLAGE")),
                 local_body=grp.get("local_body"),
@@ -1041,14 +1029,14 @@ def run_jantri_pdf_scan(document_id: int, job_id: str, max_pages: Optional[int] 
                 rate_details=grp.get("rate_details"),
                 category_flags=grp.get("category_flags"),
                 raw_village_name=grp["village"],
-                raw_taluka_name=grp["taluka"] or tal_obj.name_gu,
+                raw_taluka_name=grp["taluka"],
                 raw_district_name=grp["district"] or (dist_obj.name_gu if dist_obj else "અજ્ઞાત"),
                 category_id=mapping_cat_id,
                 pdf_start_page=grp["start_page"],
                 pdf_end_page=grp["end_page"],
                 printed_page_number=printed_str,
                 detection_confidence=grp["confidence"],
-                approval_status=grp["status"],
+                approval_status="Pending Review",
                 is_published=False,  # Unverified mappings are NEVER automatically published
                 notes=grp["notes"]
             )

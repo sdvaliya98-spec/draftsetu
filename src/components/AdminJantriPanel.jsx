@@ -106,6 +106,19 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
     const [editTalukas, setEditTalukas] = useState([]);
     const [pendingRangePreview, setPendingRangePreview] = useState(null);
     const [isSavingEdit, setIsSavingEdit] = useState(false);
+
+    // Manual Master Assignment Modal state (Phase 27C.21)
+    const [manualAssignMapping, setManualAssignMapping] = useState(null);
+    const [manualAssignTalukas, setManualAssignTalukas] = useState([]);
+    const [manualAssignVillages, setManualAssignVillages] = useState([]);
+    const [manualAssignTalukaId, setManualAssignTalukaId] = useState('');
+    const [manualAssignVillageId, setManualAssignVillageId] = useState('');
+    const [manualAssignNotes, setManualAssignNotes] = useState('');
+    const [manualAssignAuditLogs, setManualAssignAuditLogs] = useState([]);
+    const [isLoadingManualAudit, setIsLoadingManualAudit] = useState(false);
+    const [isSavingManualAssign, setIsSavingManualAssign] = useState(false);
+    const [isUndoingManualAssign, setIsUndoingManualAssign] = useState(false);
+    const [manualAssignFeedback, setManualAssignFeedback] = useState(null);
     const [editForm, setEditForm] = useState({
         district_id: '',
         taluka_id: '',
@@ -798,6 +811,186 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
             console.error('Audit trail load error:', e);
         } finally {
             setIsLoadingAuditTrail(false);
+        }
+    };
+
+    // Open Manual Master Assignment Modal (Phase 27C.21)
+    const loadManualAssignAudit = async (mappingId) => {
+        setIsLoadingManualAudit(true);
+        try {
+            const res = await fetch(`${apiBase}/api/admin/jantri/mapping/${mappingId}/audit-trail`, {
+                headers: getAuthHeaders(),
+                credentials: 'include'
+            });
+            if (res.ok) {
+                const data = await res.json();
+                setManualAssignAuditLogs(Array.isArray(data?.audit_logs) ? data.audit_logs : []);
+            }
+        } catch (err) {
+            console.error('Error loading manual assign audit trail:', err);
+        } finally {
+            setIsLoadingManualAudit(false);
+        }
+    };
+
+    const loadManualVillagesForTaluka = async (talId, distId) => {
+        if (!talId) {
+            setManualAssignVillages([]);
+            return;
+        }
+        try {
+            const q = distId ? `&district_id=${distId}` : '';
+            const res = await fetch(`${apiBase}/api/jantri/villages?taluka_id=${talId}${q}&all=true`);
+            if (res.ok) {
+                const data = await res.json();
+                setManualAssignVillages(Array.isArray(data) ? data : []);
+            } else {
+                setManualAssignVillages([]);
+            }
+        } catch (err) {
+            console.error('Error loading manual villages:', err);
+            setManualAssignVillages([]);
+        }
+    };
+
+    const handleOpenManualAssign = async (m) => {
+        setManualAssignMapping(m);
+        setManualAssignFeedback(null);
+        setManualAssignNotes(m.notes || '');
+        const distId = m.district_id || (documents.find(d => d.id === m.document_id)?.district_id) || '';
+        const initialTalId = m.taluka_id ? String(m.taluka_id) : '';
+        const initialVilId = m.village_id ? String(m.village_id) : '';
+        setManualAssignTalukaId(initialTalId);
+        setManualAssignVillageId(initialVilId);
+        setManualAssignTalukas([]);
+        setManualAssignVillages([]);
+        setManualAssignAuditLogs([]);
+
+        if (distId) {
+            try {
+                const res = await fetch(`${apiBase}/api/jantri/talukas?district_id=${distId}&all=true`);
+                if (res.ok) {
+                    const tData = await res.json();
+                    setManualAssignTalukas(Array.isArray(tData) ? tData : []);
+                }
+            } catch (err) {
+                console.error('Error loading manual talukas:', err);
+            }
+        }
+        if (initialTalId) {
+            loadManualVillagesForTaluka(initialTalId, distId);
+        }
+        loadManualAssignAudit(m.id);
+    };
+
+    const handleManualTalukaChange = (nextTalId) => {
+        setManualAssignTalukaId(nextTalId);
+        setManualAssignVillageId('');
+        setManualAssignFeedback(null);
+        const distId = manualAssignMapping?.district_id || (documents.find(d => d.id === manualAssignMapping?.document_id)?.district_id) || '';
+        loadManualVillagesForTaluka(nextTalId, distId);
+    };
+
+    const handleSaveManualAssign = async (e) => {
+        if (e && e.preventDefault) e.preventDefault();
+        if (!manualAssignMapping) return;
+        const talId = manualAssignTalukaId ? parseInt(manualAssignTalukaId, 10) : null;
+        const vilId = manualAssignVillageId ? parseInt(manualAssignVillageId, 10) : null;
+        if (talId === null && vilId === null) {
+            setManualAssignFeedback({ type: 'error', text: 'કૃપા કરીને ઓછામાં ઓછો માસ્ટર તાલુકો અથવા ગામ પસંદ કરો.' });
+            return;
+        }
+        setIsSavingManualAssign(true);
+        setManualAssignFeedback(null);
+        try {
+            const res = await fetch(`${apiBase}/api/admin/jantri/mapping/${manualAssignMapping.id}/assign-master`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+                credentials: 'include',
+                body: JSON.stringify({
+                    taluka_id: talId,
+                    village_id: vilId,
+                    notes: manualAssignNotes !== '' ? manualAssignNotes : null
+                })
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                setManualAssignFeedback({ type: 'error', text: data?.detail || 'માસ્ટર અસાઇનમેન્ટ નિષ્ફળ ગયું.' });
+                return;
+            }
+            const selectedTal = manualAssignTalukas.find(t => String(t.id) === String(data.taluka_id));
+            const selectedVil = manualAssignVillages.find(v => String(v.id) === String(data.village_id));
+            setManualAssignMapping(prev => prev ? ({
+                ...prev,
+                taluka_id: data.taluka_id,
+                village_id: data.village_id,
+                taluka_name_gu: selectedTal ? selectedTal.name_gu : prev.taluka_name_gu,
+                village_name_gu: selectedVil ? selectedVil.name_gu : (data.village_id ? prev.village_name_gu : null),
+                approval_status: data.approval_status,
+                is_published: data.is_published,
+                reviewed_by: data.reviewed_by || prev.reviewed_by,
+                reviewed_at: data.reviewed_at || prev.reviewed_at
+            }) : null);
+            setManualAssignFeedback({
+                type: 'success',
+                text: data.no_change
+                    ? 'કોઈ ફેરફાર નથી — પસંદ કરેલ માસ્ટર પહેલેથી જ અસાઇન કરેલ છે.'
+                    : 'મેન્યુઅલ માસ્ટર અસાઇનમેન્ટ સફળતાપૂર્વક સાચવવામાં આવ્યું (મંજૂર/પ્રકાશિત આપમેળે થયેલ નથી).'
+            });
+            await Promise.all([
+                loadReviewMappings(),
+                loadManualAssignAudit(manualAssignMapping.id)
+            ]);
+        } catch (err) {
+            setManualAssignFeedback({ type: 'error', text: 'નેટવર્ક અથવા સર્વર ભૂલ: ' + err.message });
+        } finally {
+            setIsSavingManualAssign(false);
+        }
+    };
+
+    const handleUndoManualAssign = async () => {
+        if (!manualAssignMapping) return;
+        if (!window.confirm('શું તમે છેલ્લું મેન્યુઅલ માસ્ટર અસાઇનમેન્ટ પૂર્વવત (Undo) કરવા માંગો છો?')) return;
+        setIsUndoingManualAssign(true);
+        setManualAssignFeedback(null);
+        try {
+            const res = await fetch(`${apiBase}/api/admin/jantri/mapping/${manualAssignMapping.id}/undo`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+                credentials: 'include',
+                body: JSON.stringify({})
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                setManualAssignFeedback({ type: 'error', text: data?.detail || 'Undo નિષ્ફળ ગયું.' });
+                return;
+            }
+            const nextTalStr = data.taluka_id ? String(data.taluka_id) : '';
+            const nextVilStr = data.village_id ? String(data.village_id) : '';
+            setManualAssignTalukaId(nextTalStr);
+            setManualAssignVillageId(nextVilStr);
+            const distId = manualAssignMapping.district_id || (documents.find(d => d.id === manualAssignMapping.document_id)?.district_id) || '';
+            if (nextTalStr) {
+                await loadManualVillagesForTaluka(nextTalStr, distId);
+            } else {
+                setManualAssignVillages([]);
+            }
+            setManualAssignMapping(prev => prev ? ({
+                ...prev,
+                taluka_id: data.taluka_id,
+                village_id: data.village_id,
+                approval_status: data.approval_status,
+                is_published: data.is_published
+            }) : null);
+            setManualAssignFeedback({ type: 'success', text: 'છેલ્લું મેન્યુઅલ અસાઇનમેન્ટ સફળતાપૂર્વક પૂર્વવત (Undo) કરવામાં આવ્યું.' });
+            await Promise.all([
+                loadReviewMappings(),
+                loadManualAssignAudit(manualAssignMapping.id)
+            ]);
+        } catch (err) {
+            setManualAssignFeedback({ type: 'error', text: 'નેટવર્ક અથવા સર્વર ભૂલ: ' + err.message });
+        } finally {
+            setIsUndoingManualAssign(false);
         }
     };
 
@@ -2061,6 +2254,15 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
                                                         <button
                                                             type="button"
                                                             disabled={processingActionId === m.id || isBatchProcessing}
+                                                            onClick={() => handleOpenManualAssign(m)}
+                                                            className="px-2 py-1 bg-violet-50 text-violet-700 hover:bg-violet-100 rounded-lg text-xs font-bold transition cursor-pointer disabled:opacity-40"
+                                                            title="માસ્ટર તાલુકો/ગામ મેન્યુઅલ અસાઇન કરો (Manual Master Mapping)"
+                                                        >
+                                                            🔗
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            disabled={processingActionId === m.id || isBatchProcessing}
                                                             onClick={() => handleOpenEdit(m)}
                                                             className="px-2 py-1 bg-blue-50 text-blue-700 hover:bg-blue-100 rounded-lg text-xs font-bold transition cursor-pointer disabled:opacity-40"
                                                             title="મેપિંગ સુધારો"
@@ -2768,6 +2970,223 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
                             <button
                                 type="button"
                                 onClick={() => { setAuditTrailMapping(null); setAuditTrailData(null); }}
+                                className="px-4 py-2 bg-slate-900 text-white rounded-xl text-xs font-bold cursor-pointer"
+                            >
+                                બંધ કરો
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* ─── MODAL 6: MANUAL MASTER ASSIGNMENT & PDF PREVIEW (Phase 27C.21) ───────── */}
+            {manualAssignMapping && (
+                <div className="fixed inset-0 bg-slate-900/65 backdrop-blur-sm flex items-center justify-center z-[210] p-3 sm:p-4">
+                    <div className="bg-white rounded-[28px] shadow-2xl w-full max-w-6xl max-h-[92vh] flex flex-col overflow-hidden border border-slate-200 animate-fade-in">
+                        <div className="p-4 sm:p-5 bg-slate-900 text-white flex items-center justify-between gap-3">
+                            <div>
+                                <h3 className="text-sm sm:text-base font-black">
+                                    🔗 મેન્યુઅલ માસ્ટર મેપિંગ (Manual Master Assignment) — #{manualAssignMapping.id}
+                                </h3>
+                                <div className="text-[11px] text-slate-300 mt-0.5">
+                                    દસ્તાવેજ #{manualAssignMapping.document_id} • પાના {manualAssignMapping.pdf_start_page} થી {manualAssignMapping.pdf_end_page}
+                                    {manualAssignMapping.printed_page_number ? ` (મુદ્રિત: ${manualAssignMapping.printed_page_number})` : ''}
+                                </div>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setManualAssignMapping(null)}
+                                className="text-slate-400 hover:text-white text-xl px-2 cursor-pointer"
+                                aria-label="Close Manual Assignment Modal"
+                            >
+                                ✕
+                            </button>
+                        </div>
+
+                        <div className="flex-1 overflow-y-auto p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-2 gap-5">
+                            {/* Left: Exact PDF Names, Manual Dropdowns, Feedback & Audit History */}
+                            <div className="space-y-4">
+                                {/* Exact PDF-Extracted Read-Only Card */}
+                                <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2 text-xs">
+                                    <div className="text-[11px] font-black uppercase tracking-wider text-slate-500">
+                                        મૂળ PDF માંથી મળેલ ચોક્કસ વિગતો (Original PDF Text — Read Only)
+                                    </div>
+                                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                        <div className="bg-white p-2.5 rounded-xl border border-slate-200">
+                                            <div className="text-[10px] text-slate-400 font-bold">PDF જિલ્લો</div>
+                                            <div className="font-mono font-bold text-slate-800 break-words">
+                                                {manualAssignMapping.raw_district_name || '-'}
+                                            </div>
+                                        </div>
+                                        <div className="bg-white p-2.5 rounded-xl border border-slate-200">
+                                            <div className="text-[10px] text-slate-400 font-bold">PDF તાલુકો</div>
+                                            <div className="font-mono font-bold text-slate-800 break-words">
+                                                {manualAssignMapping.raw_taluka_name || '-'}
+                                            </div>
+                                        </div>
+                                        <div className="bg-white p-2.5 rounded-xl border border-slate-200">
+                                            <div className="text-[10px] text-slate-400 font-bold">PDF ગામ</div>
+                                            <div className="font-mono font-bold text-slate-800 break-words">
+                                                {manualAssignMapping.raw_village_name || '-'}
+                                            </div>
+                                        </div>
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px]">
+                                        <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 font-bold">
+                                            સ્થિતિ: {manualAssignMapping.approval_status}
+                                        </span>
+                                        <span className={`px-2 py-0.5 rounded-full font-bold ${manualAssignMapping.is_published ? 'bg-emerald-100 text-emerald-900' : 'bg-slate-200 text-slate-700'}`}>
+                                            {manualAssignMapping.is_published ? 'પ્રકાશિત ✓' : 'અપ્રકાશિત (Draft)'}
+                                        </span>
+                                        <span className="text-slate-600">
+                                            વર્તમાન માસ્ટર: <strong>{manualAssignMapping.taluka_id ? (manualAssignMapping.taluka_name_gu || `#${manualAssignMapping.taluka_id}`) : 'અસાઇન નથી'}</strong> / <strong>{manualAssignMapping.village_id ? (manualAssignMapping.village_name_gu || `#${manualAssignMapping.village_id}`) : 'અસાઇન નથી'}</strong>
+                                        </span>
+                                    </div>
+                                </div>
+
+                                {/* Feedback Banner */}
+                                {manualAssignFeedback && (
+                                    <div
+                                        role="alert"
+                                        className={`p-3 rounded-xl text-xs font-bold border ${
+                                            manualAssignFeedback.type === 'success'
+                                                ? 'bg-emerald-50 text-emerald-900 border-emerald-200'
+                                                : 'bg-rose-50 text-rose-900 border-rose-200'
+                                        }`}
+                                    >
+                                        {manualAssignFeedback.text}
+                                    </div>
+                                )}
+
+                                {/* Manual Selection Form (Never auto-selected) */}
+                                <form onSubmit={handleSaveManualAssign} className="space-y-3">
+                                    <div>
+                                        <label className="block text-xs font-bold text-slate-700 mb-1">
+                                            માસ્ટર તાલુકો પસંદ કરો (જિલ્લો: {manualAssignMapping.district_name_gu || manualAssignMapping.district_id})
+                                        </label>
+                                        <select
+                                            value={manualAssignTalukaId}
+                                            onChange={e => handleManualTalukaChange(e.target.value)}
+                                            disabled={manualAssignMapping.is_published}
+                                            className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-900 bg-white focus:outline-none focus:border-blue-600 disabled:bg-slate-100"
+                                        >
+                                            <option value="">-- માસ્ટર તાલુકો પસંદ કરો (કોઈ ઓટો-પસંદગી નહીં) --</option>
+                                            {manualAssignTalukas.map(t => (
+                                                <option key={t.id} value={t.id}>
+                                                    {t.name_gu} ({t.name_en || t.id})
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </div>
+
+                                    <div>
+                                        <label className="block text-xs font-bold text-slate-700 mb-1">
+                                            માસ્ટર ગામ પસંદ કરો (પસંદ કરેલ તાલુકા મુજબ)
+                                        </label>
+                                        <select
+                                            value={manualAssignVillageId}
+                                            onChange={e => { setManualAssignVillageId(e.target.value); setManualAssignFeedback(null); }}
+                                            disabled={!manualAssignTalukaId || manualAssignMapping.is_published}
+                                            className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-900 bg-white focus:outline-none focus:border-blue-600 disabled:bg-slate-100"
+                                        >
+                                            <option value="">
+                                                {manualAssignTalukaId ? '-- માસ્ટર ગામ પસંદ કરો (વૈકલ્પિક) --' : '-- પહેલા માસ્ટર તાલુકો પસંદ કરો --'}
+                                            </option>
+                                            {manualAssignVillages.map(v => (
+                                                <option key={v.id} value={v.id}>
+                                                    {v.name_gu} ({v.name_en || v.id})
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </div>
+
+                                    <div>
+                                        <label className="block text-xs font-bold text-slate-700 mb-1">એડમિન નોંધ (વૈકલ્પિક)</label>
+                                        <input
+                                            type="text"
+                                            value={manualAssignNotes}
+                                            onChange={e => setManualAssignNotes(e.target.value)}
+                                            disabled={manualAssignMapping.is_published}
+                                            placeholder="દા.ત. PDF પાના મુજબ ચકાસેલ..."
+                                            className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs text-slate-900 focus:outline-none focus:border-blue-600 disabled:bg-slate-100"
+                                        />
+                                    </div>
+
+                                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                                        <button
+                                            type="submit"
+                                            disabled={isSavingManualAssign || isUndoingManualAssign || manualAssignMapping.is_published}
+                                            className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-black cursor-pointer disabled:opacity-40 transition"
+                                        >
+                                            {isSavingManualAssign ? 'સાચવાઈ રહ્યું છે...' : '✓ મેન્યુઅલ અસાઇનમેન્ટ સાચવો'}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={handleUndoManualAssign}
+                                            disabled={isSavingManualAssign || isUndoingManualAssign || manualAssignMapping.is_published}
+                                            className="px-4 py-2 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 text-xs font-black cursor-pointer disabled:opacity-40 transition"
+                                        >
+                                            {isUndoingManualAssign ? 'પૂર્વવત થાય છે...' : '↩ છેલ્લું અસાઇનમેન્ટ Undo કરો'}
+                                        </button>
+                                    </div>
+                                </form>
+
+                                {/* Audit History */}
+                                <div className="border-t border-slate-200 pt-3">
+                                    <div className="text-xs font-black text-slate-700 mb-2">
+                                        🕒 અસાઇનમેન્ટ ઓડિટ ઇતિહાસ (Audit History)
+                                    </div>
+                                    {isLoadingManualAudit ? (
+                                        <div className="text-xs text-slate-400">લોડ થઈ રહ્યું છે...</div>
+                                    ) : manualAssignAuditLogs.length === 0 ? (
+                                        <div className="text-xs text-slate-400 bg-slate-50 p-3 rounded-xl border border-slate-200">
+                                            હજુ સુધી કોઈ મેન્યુઅલ અસાઇનમેન્ટ નોંધાયેલ નથી.
+                                        </div>
+                                    ) : (
+                                        <div className="space-y-1.5 max-h-44 overflow-y-auto pr-1">
+                                            {manualAssignAuditLogs.map(log => (
+                                                <div key={log.id} className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px]">
+                                                    <div className="flex items-center justify-between gap-2">
+                                                        <span className="font-black text-slate-800">{log.action}</span>
+                                                        <span className="text-[10px] text-slate-400">
+                                                            {new Date(log.created_at).toLocaleString('gu-IN')}
+                                                        </span>
+                                                    </div>
+                                                    <div className="text-slate-600 mt-0.5">{log.details}</div>
+                                                    <div className="text-[10px] text-slate-400 font-mono">એડમિન: {log.performed_by}</div>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+
+                            {/* Right: Original PDF Slice Preview */}
+                            <div className="flex flex-col bg-slate-100 rounded-2xl border border-slate-200 overflow-hidden min-h-[380px]">
+                                <div className="px-4 py-2.5 bg-slate-200 text-slate-800 text-xs font-bold flex items-center justify-between">
+                                    <span>📄 મૂળ PDF સ્લાઈસ પ્રીવ્યૂ</span>
+                                    <span className="font-mono text-[11px]">
+                                        પાના {manualAssignMapping.pdf_start_page}–{manualAssignMapping.pdf_end_page} ({manualAssignMapping.page_count} પાના)
+                                    </span>
+                                </div>
+                                {manualAssignMapping.preview_url ? (
+                                    <iframe
+                                        src={`${manualAssignMapping.preview_url.startsWith('http') ? '' : apiBase}${manualAssignMapping.preview_url}${manualAssignMapping.preview_url.includes('?') ? '&' : '?'}token=${getAuthToken()}#toolbar=1`}
+                                        title="Manual Mapping PDF Slice Preview"
+                                        className="w-full flex-1 min-h-[420px] border-0"
+                                    />
+                                ) : (
+                                    <div className="flex-1 flex items-center justify-center text-xs text-slate-500 p-6">
+                                        PDF પ્રીવ્યૂ URL ઉપલબ્ધ નથી.
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+
+                        <div className="p-3 sm:p-4 bg-slate-50 border-t border-slate-200 text-right">
+                            <button
+                                type="button"
+                                onClick={() => setManualAssignMapping(null)}
                                 className="px-4 py-2 bg-slate-900 text-white rounded-xl text-xs font-bold cursor-pointer"
                             >
                                 બંધ કરો

@@ -8,6 +8,7 @@ Provides high-performance endpoints for:
 
 import os
 import io
+import json
 import hashlib
 import logging
 from typing import List, Optional, Dict, Any
@@ -78,6 +79,8 @@ def record_jantri_audit_log(
     details: Optional[str] = None,
     performed_by_id: Optional[int] = None,
     performed_by_role: Optional[str] = None,
+    previous_state: Optional[str] = None,
+    new_state: Optional[str] = None,
 ):
     """Utility to record an immutable audit log entry for any review, edit, approval, or publication action."""
     try:
@@ -89,6 +92,8 @@ def record_jantri_audit_log(
             performed_by_id=performed_by_id,
             performed_by_role=performed_by_role,
             details=details,
+            previous_state=previous_state,
+            new_state=new_state,
             created_at=datetime.now(timezone.utc)
         )
         db.add(audit)
@@ -1463,8 +1468,10 @@ def admin_review_mappings(
             "category_flags": m.category_flags,
             "district_id": m.district_id,
             "district_name_gu": m.district.name_gu if m.district else m.raw_district_name,
+            "raw_district_name": m.raw_district_name,
             "taluka_id": m.taluka_id,
             "taluka_name_gu": m.taluka.name_gu if m.taluka else m.raw_taluka_name,
+            "raw_taluka_name": m.raw_taluka_name,
             "village_id": m.village_id,
             "village_name_gu": m.village.name_gu if m.village else m.raw_village_name,
             "raw_village_name": m.raw_village_name,
@@ -1813,6 +1820,261 @@ def admin_update_mapping(
     db.commit()
 
     return {"success": True, "message": "Mapping updated successfully.", "id": mapping.id}
+
+
+class ManualAssignMasterSchema(BaseModel):
+    taluka_id: Optional[int] = None
+    village_id: Optional[int] = None
+    notes: Optional[str] = None
+
+
+class ManualUndoSchema(BaseModel):
+    expected_audit_id: Optional[int] = None
+
+
+@admin_router.post("/mapping/{mapping_id}/assign-master")
+def admin_manual_assign_master(
+    mapping_id: int,
+    payload: ManualAssignMasterSchema,
+    db: Session = Depends(database.get_db),
+    admin: models.User = Depends(get_admin_user),
+):
+    """
+    Admin: Manually assign Master Taluka and/or Master Village to a mapping.
+    Preserves exact PDF-extracted raw_* names, does NOT auto-approve or publish,
+    and records full previous/new state in JantriAuditLog.
+    """
+    if payload.taluka_id is None and payload.village_id is None:
+        raise HTTPException(
+            status_code=400,
+            detail="At least one explicit taluka_id or village_id must be provided."
+        )
+
+    mapping = db.query(models.JantriVillageMapping).filter_by(id=mapping_id).first()
+    if not mapping:
+        raise HTTPException(status_code=404, detail="Mapping not found.")
+
+    if mapping.is_published:
+        raise HTTPException(
+            status_code=409,
+            detail="Published mapping cannot be reassigned directly; unpublish it first."
+        )
+
+    target_taluka_id = payload.taluka_id if payload.taluka_id is not None else mapping.taluka_id
+
+    if payload.taluka_id is not None:
+        tal_obj = db.query(models.JantriTaluka).filter_by(id=payload.taluka_id).first()
+        if not tal_obj:
+            raise HTTPException(status_code=404, detail="Master Taluka not found.")
+        if tal_obj.is_deleted or not tal_obj.is_active:
+            raise HTTPException(status_code=400, detail="Selected Master Taluka is inactive or deleted.")
+        if mapping.district_id and tal_obj.district_id != mapping.district_id:
+            raise HTTPException(
+                status_code=400,
+                detail="Selected Master Taluka belongs to a different District."
+            )
+
+    if payload.village_id is not None:
+        vil_obj = db.query(models.JantriVillage).filter_by(id=payload.village_id).first()
+        if not vil_obj:
+            raise HTTPException(status_code=404, detail="Master Village not found.")
+        if vil_obj.is_deleted or not vil_obj.is_active:
+            raise HTTPException(status_code=400, detail="Selected Master Village is inactive or deleted.")
+        if target_taluka_id is None:
+            raise HTTPException(
+                status_code=400,
+                detail="A Master Taluka must be assigned before assigning a Master Village."
+            )
+        if vil_obj.taluka_id != target_taluka_id:
+            raise HTTPException(
+                status_code=400,
+                detail="Selected Master Village belongs to a different Taluka."
+            )
+
+    # Clear mismatched village_id if taluka changed without specifying a new village_id
+    next_village_id = payload.village_id if payload.village_id is not None else (
+        None if (payload.taluka_id is not None and payload.taluka_id != mapping.taluka_id) else mapping.village_id
+    )
+    next_notes = payload.notes if payload.notes is not None else mapping.notes
+
+    # Safe idempotent handling for repeated identical requests
+    if (
+        target_taluka_id == mapping.taluka_id
+        and next_village_id == mapping.village_id
+        and next_notes == mapping.notes
+    ):
+        return {
+            "success": True,
+            "no_change": True,
+            "mapping_id": mapping.id,
+            "taluka_id": mapping.taluka_id,
+            "village_id": mapping.village_id,
+            "approval_status": mapping.approval_status,
+            "is_published": bool(mapping.is_published),
+        }
+
+    prev_state = {
+        "taluka_id": mapping.taluka_id,
+        "village_id": mapping.village_id,
+        "notes": mapping.notes,
+        "approval_status": mapping.approval_status,
+        "is_published": bool(mapping.is_published),
+    }
+
+    now = datetime.now(timezone.utc)
+    mapping.taluka_id = target_taluka_id
+    mapping.village_id = next_village_id
+    if payload.notes is not None:
+        mapping.notes = payload.notes
+    mapping.is_published = False
+    mapping.reviewed_by = admin.username
+    mapping.reviewed_at = now
+    mapping.updated_at = now
+
+    new_state = {
+        "taluka_id": mapping.taluka_id,
+        "village_id": mapping.village_id,
+        "notes": mapping.notes,
+        "approval_status": mapping.approval_status,
+        "is_published": bool(mapping.is_published),
+    }
+
+    record_jantri_audit_log(
+        db,
+        mapping.id,
+        mapping.document_id,
+        "MANUAL_ASSIGN_MASTER",
+        admin.username,
+        details=f"Manual master assignment: taluka_id={mapping.taluka_id}, village_id={mapping.village_id}",
+        performed_by_id=admin.id,
+        performed_by_role=getattr(admin, "role", None),
+        previous_state=json.dumps(prev_state),
+        new_state=json.dumps(new_state),
+    )
+    db.commit()
+
+    return {
+        "success": True,
+        "no_change": False,
+        "mapping_id": mapping.id,
+        "taluka_id": mapping.taluka_id,
+        "village_id": mapping.village_id,
+        "raw_taluka_name": mapping.raw_taluka_name,
+        "raw_village_name": mapping.raw_village_name,
+        "approval_status": mapping.approval_status,
+        "is_published": bool(mapping.is_published),
+        "reviewed_by": mapping.reviewed_by,
+        "reviewed_at": mapping.reviewed_at.isoformat() if mapping.reviewed_at else None,
+    }
+
+
+@admin_router.post("/mapping/{mapping_id}/undo")
+def admin_undo_manual_assign(
+    mapping_id: int,
+    payload: Optional[ManualUndoSchema] = None,
+    db: Session = Depends(database.get_db),
+    admin: models.User = Depends(get_admin_user),
+):
+    """
+    Admin: Undo the latest manual master assignment on a mapping, restoring the
+    previous master assignment and recording an UNDO audit event.
+    """
+    mapping = db.query(models.JantriVillageMapping).filter_by(id=mapping_id).first()
+    if not mapping:
+        raise HTTPException(status_code=404, detail="Mapping not found.")
+
+    if mapping.is_published:
+        raise HTTPException(
+            status_code=409,
+            detail="Published mapping cannot be undone directly; unpublish it first."
+        )
+
+    latest_log = (
+        db.query(models.JantriAuditLog)
+        .filter(
+            models.JantriAuditLog.mapping_id == mapping.id,
+            models.JantriAuditLog.action.in_(["MANUAL_ASSIGN_MASTER", "UNDO"]),
+        )
+        .order_by(models.JantriAuditLog.id.desc())
+        .first()
+    )
+    if not latest_log or latest_log.action != "MANUAL_ASSIGN_MASTER" or not latest_log.previous_state:
+        raise HTTPException(
+            status_code=409,
+            detail="No undoable manual master assignment found for this mapping."
+        )
+
+    if payload and payload.expected_audit_id is not None and latest_log.id != payload.expected_audit_id:
+        raise HTTPException(
+            status_code=409,
+            detail="Stale undo request: mapping was modified by a newer action."
+        )
+
+    prev_state = json.loads(latest_log.previous_state)
+    if latest_log.new_state:
+        recorded_new = json.loads(latest_log.new_state)
+        if (
+            mapping.taluka_id != recorded_new.get("taluka_id")
+            or mapping.village_id != recorded_new.get("village_id")
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="Stale undo request: mapping state changed outside latest manual assignment."
+            )
+
+    prev_tal_id = prev_state.get("taluka_id")
+    prev_vil_id = prev_state.get("village_id")
+    if prev_tal_id is not None:
+        t_obj = db.query(models.JantriTaluka).filter_by(id=prev_tal_id).first()
+        if not t_obj or t_obj.is_deleted or not t_obj.is_active:
+            raise HTTPException(status_code=409, detail="Cannot undo: previous Master Taluka is inactive or deleted.")
+    if prev_vil_id is not None:
+        v_obj = db.query(models.JantriVillage).filter_by(id=prev_vil_id).first()
+        if not v_obj or v_obj.is_deleted or not v_obj.is_active:
+            raise HTTPException(status_code=409, detail="Cannot undo: previous Master Village is inactive or deleted.")
+
+    curr_state = {
+        "taluka_id": mapping.taluka_id,
+        "village_id": mapping.village_id,
+        "notes": mapping.notes,
+        "approval_status": mapping.approval_status,
+        "is_published": bool(mapping.is_published),
+    }
+
+    now = datetime.now(timezone.utc)
+    mapping.taluka_id = prev_tal_id
+    mapping.village_id = prev_vil_id
+    mapping.notes = prev_state.get("notes")
+    mapping.is_published = False
+    mapping.reviewed_by = admin.username
+    mapping.reviewed_at = now
+    mapping.updated_at = now
+
+    record_jantri_audit_log(
+        db,
+        mapping.id,
+        mapping.document_id,
+        "UNDO",
+        admin.username,
+        details=f"Undid manual assignment audit_id={latest_log.id}; restored taluka_id={prev_tal_id}, village_id={prev_vil_id}",
+        performed_by_id=admin.id,
+        performed_by_role=getattr(admin, "role", None),
+        previous_state=json.dumps(curr_state),
+        new_state=json.dumps(prev_state),
+    )
+    db.commit()
+
+    return {
+        "success": True,
+        "mapping_id": mapping.id,
+        "taluka_id": mapping.taluka_id,
+        "village_id": mapping.village_id,
+        "raw_taluka_name": mapping.raw_taluka_name,
+        "raw_village_name": mapping.raw_village_name,
+        "approval_status": mapping.approval_status,
+        "is_published": bool(mapping.is_published),
+        "undone_audit_id": latest_log.id,
+    }
 
 
 class RangeCorrectionSchema(BaseModel):

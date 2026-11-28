@@ -158,7 +158,12 @@ def test_03_first_100_pages_amreli_agri_scan(isolated_db):
     maps = db.query(models.JantriVillageMapping).filter_by(document_id=doc_id).all()
     assert doc_after.scan_status == "COMPLETED"
     assert len(maps) == 28
-    assert all(m.taluka_id is not None for m in maps)
+    assert all(m.taluka_id is None for m in maps)
+    assert all(m.village_id is None for m in maps)
+    assert all(m.approval_status == "Pending Review" for m in maps)
+    assert all(m.is_published is False for m in maps)
+    assert all(bool(m.raw_taluka_name and m.raw_taluka_name.strip()) for m in maps)
+    assert all(bool(m.raw_village_name and m.raw_village_name.strip()) for m in maps)
     db.close()
 
 
@@ -194,7 +199,7 @@ def test_04_full_1584_page_amreli_agri_scan(isolated_db):
     db.close()
 
 
-def test_05_zero_mapping_reports_failed_with_diagnostics(isolated_db):
+def test_05_zero_mapping_reports_failed_with_diagnostics(isolated_db, tmp_path):
     assert os.path.exists(AMRELI_AGRI_PDF)
     db = isolated_db()
     amreli = db.query(models.JantriDistrict).filter_by(name_en="Amreli").first()
@@ -210,6 +215,7 @@ def test_05_zero_mapping_reports_failed_with_diagnostics(isolated_db):
     db.add(job)
     db.commit()
     doc_id = doc.id
+    amreli_id = amreli.id
     db.close()
 
     js.run_jantri_pdf_scan(doc_id, "p23-zero", max_pages=20)
@@ -218,11 +224,48 @@ def test_05_zero_mapping_reports_failed_with_diagnostics(isolated_db):
     doc_after = db.query(models.JantriDocument).filter_by(id=doc_id).first()
     job_after = db.query(models.JantriScanJob).filter_by(job_id="p23-zero").first()
     maps = db.query(models.JantriVillageMapping).filter_by(document_id=doc_id).all()
-    assert len(maps) == 0
-    assert doc_after.scan_status == "FAILED"
-    assert job_after.status == "FAILED"
-    assert "Zero mappings persisted" in (job_after.error_message or "")
-    assert "unresolved_talukas" in (job_after.error_message or "")
+    # Phase 27C.19: valid rural candidates are retained as unmapped Pending Review mappings even when talukas are unseeded
+    assert len(maps) == 4
+    assert all(m.taluka_id is None and m.village_id is None for m in maps)
+    assert all(m.approval_status == "Pending Review" and m.is_published is False for m in maps)
+    assert all(bool(m.raw_taluka_name and m.raw_taluka_name.strip()) for m in maps)
+    assert all(bool(m.raw_village_name and m.raw_village_name.strip()) for m in maps)
+    assert doc_after.scan_status == "COMPLETED"
+    assert job_after.status == "COMPLETED"
+    assert job_after.error_message is None
+    assert job_after.detected_villages_count == len(maps)
+
+    # Ensure zero-mapping failure safeguards remain intact when no valid candidate/group is extracted
+    from pypdf import PdfWriter
+
+    empty_pdf_path = tmp_path / "empty_zero_groups.pdf"
+    writer = PdfWriter()
+    with open(empty_pdf_path, "wb") as f:
+        writer.write(f)
+
+    empty_doc = models.JantriDocument(
+        title="AMRELI-EMPTY-FAIL", file_name="empty_zero_groups.pdf", file_path=str(empty_pdf_path),
+        district_id=amreli_id, category_id=1, area_type="RURAL", total_pages=0, scan_status="PENDING"
+    )
+    db.add(empty_doc)
+    db.flush()
+    empty_job = models.JantriScanJob(job_id="p23-empty-fail", document_id=empty_doc.id, status="QUEUED", total_pages=0)
+    db.add(empty_job)
+    db.commit()
+    empty_doc_id = empty_doc.id
+    db.close()
+
+    js.run_jantri_pdf_scan(empty_doc_id, "p23-empty-fail")
+
+    db = isolated_db()
+    empty_doc_after = db.query(models.JantriDocument).filter_by(id=empty_doc_id).first()
+    empty_job_after = db.query(models.JantriScanJob).filter_by(job_id="p23-empty-fail").first()
+    empty_maps = db.query(models.JantriVillageMapping).filter_by(document_id=empty_doc_id).all()
+    assert len(empty_maps) == 0
+    assert empty_doc_after.scan_status == "FAILED"
+    assert empty_job_after.status == "FAILED"
+    assert "Zero mappings persisted" in (empty_job_after.error_message or "")
+    assert "unresolved_talukas" in (empty_job_after.error_message or "")
     db.close()
 
 
