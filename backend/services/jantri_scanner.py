@@ -642,6 +642,9 @@ def queue_staging_candidate(
     ).first()
 
     if existing:
+        if existing.status != "PENDING":
+            # Preserve APPROVED / REJECTED staging records and all review metadata untouched
+            return existing
         existing.scan_job_id = scan_job_id
         if matched_master_id is not None:
             existing.matched_master_id = matched_master_id
@@ -901,9 +904,37 @@ def run_jantri_pdf_scan(document_id: int, job_id: str, max_pages: Optional[int] 
             groups.append(current_group)
 
         # Step 3: Database Mapping Persisting & PDF-First Master Staging
-        # Remove any previous mappings and PENDING staging rows for this document if re-scanning
-        from backend.models import JantriLocalBody, JantriTPScheme, JantriMasterStaging
-        db.query(JantriVillageMapping).filter_by(document_id=doc.id).delete()
+        # Guard: never delete approved, published, reviewed, or manually edited mappings
+        from backend.models import JantriLocalBody, JantriTPScheme, JantriMasterStaging, JantriAuditLog
+        existing_maps = db.query(JantriVillageMapping).filter_by(document_id=doc.id).all()
+        audit_map_ids = {
+            row[0]
+            for row in db.query(JantriAuditLog.mapping_id)
+            .filter(JantriAuditLog.document_id == doc.id, JantriAuditLog.mapping_id.isnot(None))
+            .all()
+        }
+        protected_map_ids = [
+            m.id for m in existing_maps
+            if bool(m.is_published)
+            or m.approval_status in ("Approved", "Rejected")
+            or m.reviewed_by is not None
+            or m.reviewed_at is not None
+            or (m.notes and m.notes.strip() and not m.notes.strip().startswith("[પદ્ધતિ:"))
+            or m.id in audit_map_ids
+        ]
+        if protected_map_ids:
+            raise RuntimeError(
+                f"Aborted rescan for document #{doc.id}: protected mappings exist (IDs={protected_map_ids[:20]})."
+            )
+
+        # Remove only untouched auto-detected/pending mappings and PENDING staging rows
+        db.query(JantriVillageMapping).filter(
+            JantriVillageMapping.document_id == doc.id,
+            JantriVillageMapping.is_published == False,
+            JantriVillageMapping.approval_status.in_(["Auto-detected", "Pending Review"]),
+            JantriVillageMapping.reviewed_by.is_(None),
+            JantriVillageMapping.reviewed_at.is_(None),
+        ).delete(synchronize_session=False)
         db.query(JantriMasterStaging).filter_by(document_id=doc.id, status="PENDING").delete()
         db.flush()
 

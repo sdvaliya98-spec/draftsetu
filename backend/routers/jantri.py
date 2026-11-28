@@ -2585,22 +2585,43 @@ def admin_retry_document(
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found.")
 
-    protected_count = (
+    existing_mappings = (
         db.query(models.JantriVillageMapping)
-        .filter(
-            models.JantriVillageMapping.document_id == doc.id,
-            or_(
-                models.JantriVillageMapping.is_published == True,
-                models.JantriVillageMapping.approval_status == "Approved",
-            ),
-        )
-        .count()
+        .filter(models.JantriVillageMapping.document_id == doc.id)
+        .all()
     )
-    if protected_count > 0:
+    audit_mapping_ids = {
+        row[0]
+        for row in db.query(models.JantriAuditLog.mapping_id)
+        .filter(
+            models.JantriAuditLog.document_id == doc.id,
+            models.JantriAuditLog.mapping_id.isnot(None),
+        )
+        .all()
+    }
+    protected_ids = []
+    for m in existing_mappings:
+        has_manual_note = bool(m.notes and m.notes.strip() and not m.notes.strip().startswith("[પદ્ધતિ:"))
+        is_protected = (
+            bool(m.is_published)
+            or m.approval_status in ("Approved", "Rejected")
+            or m.reviewed_by is not None
+            or m.reviewed_at is not None
+            or has_manual_note
+            or m.id in audit_mapping_ids
+        )
+        if is_protected:
+            protected_ids.append(m.id)
+
+    if protected_ids:
+        id_preview = ", ".join(str(mid) for mid in protected_ids[:20])
+        if len(protected_ids) > 20:
+            id_preview += f", ... (+{len(protected_ids) - 20} more)"
         raise HTTPException(
             status_code=409,
             detail=(
-                f"Document #{doc.id} contains {protected_count} approved or published mapping(s) "
+                f"Document #{doc.id} contains {len(protected_ids)} protected mapping(s) with "
+                f"approvals, publications, manual notes, or manual edits (IDs: [{id_preview}]) "
                 "and cannot be retried until a separately reviewed safe-rescan procedure is available."
             ),
         )
