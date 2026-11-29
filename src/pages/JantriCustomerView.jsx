@@ -97,14 +97,14 @@ export const JantriCustomerView = ({ onNavigate }) => {
         setErrorMsg(null);
     };
 
-    // 1. Fetch ONLY Districts that have uploaded, processed, approved, published & enabled Jantri PDFs
+    // 1. Fetch all districts with published document indicators
     useEffect(() => {
         let isMounted = true;
         const fetchInitial = async () => {
             try {
                 setIsLoadingDistricts(true);
                 const [distRes, catRes] = await Promise.all([
-                    fetch(`/api/jantri/districts?area_type=${selectedAreaType}&published_only=true`),
+                    fetch(`/api/jantri/districts?area_type=${selectedAreaType}&all=true`),
                     fetch(`/api/jantri/categories?area_type=${selectedAreaType}`)
                 ]);
 
@@ -131,6 +131,13 @@ export const JantriCustomerView = ({ onNavigate }) => {
     // 2. When District or Area Type changes -> Fetch Talukas (RURAL) or Local Bodies (NAGARPALIKA / CORPORATION)
     useEffect(() => {
         if (!selectedDistrictId) {
+            setLocalBodies([]);
+            setTalukas([]);
+            return;
+        }
+
+        const currentDist = districts.find(d => String(d.id) === String(selectedDistrictId));
+        if (currentDist && !currentDist.has_published_data) {
             setLocalBodies([]);
             setTalukas([]);
             return;
@@ -232,6 +239,12 @@ export const JantriCustomerView = ({ onNavigate }) => {
         return () => { isMounted = false; };
     }, [selectedDistrictId, selectedAreaType, selectedLocalBody]);
 
+    // Selected district metadata & published availability indicator
+    const selectedDistrict = useMemo(() => {
+        return districts.find(d => String(d.id) === String(selectedDistrictId));
+    }, [districts, selectedDistrictId]);
+    const isDistrictAvailable = Boolean(selectedDistrict?.has_published_data);
+
     // Filtered areas/villages by search query
     const activeAreaItems = selectedAreaType === 'RURAL' ? villages : localBodyAreas;
     const filteredVillages = useMemo(() => {
@@ -261,6 +274,10 @@ export const JantriCustomerView = ({ onNavigate }) => {
     // 5. Trigger PDF lookup
     useEffect(() => {
         if (!selectedDistrictId) {
+            setLookupResult(null);
+            return;
+        }
+        if (selectedDistrict && !selectedDistrict.has_published_data) {
             setLookupResult(null);
             return;
         }
@@ -467,12 +484,18 @@ export const JantriCustomerView = ({ onNavigate }) => {
                                     </option>
                                     {districts.map(d => (
                                         <option key={d.id} value={d.id}>
-                                            {d.name_gu} ({d.name_en}) ✓ [ઉપલબ્ધ]
+                                            {d.name_gu} ({d.name_en}) {d.has_published_data ? '✓ ઉપલબ્ધ' : '— જંત્રી સેવા હાલમાં ઉપલબ્ધ નથી'}
                                         </option>
                                     ))}
                                 </select>
                                 <span className="absolute right-3.5 top-3 pointer-events-none text-slate-400 text-xs">▼</span>
                             </div>
+                            {selectedDistrictId && selectedDistrict && !selectedDistrict.has_published_data && (
+                                <p className="text-[11px] font-bold text-amber-700 mt-1.5 flex items-center gap-1.5">
+                                    <span>⚠️</span>
+                                    <span>આ જિલ્લામાં જંત્રી સેવા હાલમાં ઉપલબ્ધ નથી.</span>
+                                </p>
+                            )}
                         </div>
 
                         {/* Taluka (RURAL) OR Nagarpalika / Corporation (URBAN) Dropdown */}
@@ -488,11 +511,17 @@ export const JantriCustomerView = ({ onNavigate }) => {
                                         data-testid="taluka-select"
                                         value={selectedTalukaId}
                                         onChange={(e) => handleTalukaChange(e.target.value)}
-                                        disabled={!selectedDistrictId || isLoadingTalukas}
+                                        disabled={!selectedDistrictId || isLoadingTalukas || (selectedDistrict && !selectedDistrict.has_published_data)}
                                         className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm font-bold text-slate-800 focus:bg-white focus:border-blue-600 focus:ring-2 focus:ring-blue-100 transition cursor-pointer appearance-none disabled:opacity-50 disabled:cursor-not-allowed"
                                     >
                                         <option value="">
-                                            {isLoadingTalukas ? 'તાલુકા લોડ થઈ રહ્યા છે...' : (!selectedDistrictId ? '-- પ્રથમ જિલ્લો પસંદ કરો --' : '-- તાલુકો પસંદ કરો (Select Taluka) --')}
+                                            {isLoadingTalukas
+                                                ? 'તાલુકા લોડ થઈ રહ્યા છે...'
+                                                : (!selectedDistrictId
+                                                    ? '-- પ્રથમ જિલ્લો પસંદ કરો --'
+                                                    : (selectedDistrict && !selectedDistrict.has_published_data
+                                                        ? '-- આ જિલ્લામાં જંત્રી સેવા ઉપલબ્ધ નથી --'
+                                                        : '-- તાલુકો પસંદ કરો (Select Taluka) --'))}
                                         </option>
                                         {talukas.map(t => (
                                             <option key={t.id} value={t.id}>
@@ -519,7 +548,7 @@ export const JantriCustomerView = ({ onNavigate }) => {
                                         data-testid="local-body-select"
                                         value={selectedLocalBody}
                                         onChange={(e) => handleLocalBodyChange(e.target.value)}
-                                        disabled={!selectedDistrictId || isLoadingLocalBodies}
+                                        disabled={!selectedDistrictId || isLoadingLocalBodies || (selectedDistrict && !selectedDistrict.has_published_data)}
                                         className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm font-bold text-slate-800 focus:bg-white focus:border-blue-600 focus:ring-2 focus:ring-blue-100 transition cursor-pointer appearance-none disabled:opacity-50 disabled:cursor-not-allowed"
                                     >
                                         <option value="">
@@ -527,7 +556,9 @@ export const JantriCustomerView = ({ onNavigate }) => {
                                                 ? 'લોડ થઈ રહ્યું છે...'
                                                 : (!selectedDistrictId
                                                     ? '-- પ્રથમ જિલ્લો પસંદ કરો --'
-                                                    : (selectedAreaType === 'CORPORATION' ? '-- સત્તામંડળ પસંદ કરો --' : '-- નગરપાલિકા પસંદ કરો --'))}
+                                                    : (selectedDistrict && !selectedDistrict.has_published_data
+                                                        ? '-- આ જિલ્લામાં જંત્રી સેવા ઉપલબ્ધ નથી --'
+                                                        : (selectedAreaType === 'CORPORATION' ? '-- સત્તામંડળ પસંદ કરો --' : '-- નગરપાલિકા પસંદ કરો --')))}
                                         </option>
                                         {localBodies.map(lb => (
                                             <option key={lb.local_body} value={lb.local_body}>
@@ -560,7 +591,7 @@ export const JantriCustomerView = ({ onNavigate }) => {
                                             data-testid="village-select"
                                             value={selectedVillageId}
                                             onChange={(e) => setSelectedVillageId(e.target.value)}
-                                            disabled={!selectedTalukaId || isLoadingVillages}
+                                            disabled={!selectedTalukaId || isLoadingVillages || (selectedDistrict && !selectedDistrict.has_published_data)}
                                             className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm font-bold text-slate-800 focus:bg-white focus:border-blue-600 focus:ring-2 focus:ring-blue-100 transition cursor-pointer appearance-none disabled:opacity-50 disabled:cursor-not-allowed"
                                         >
                                             <option value="">
@@ -578,7 +609,7 @@ export const JantriCustomerView = ({ onNavigate }) => {
                                             data-testid="area-select"
                                             value={selectedMappingId}
                                             onChange={(e) => setSelectedMappingId(e.target.value)}
-                                            disabled={!selectedLocalBody || isLoadingVillages}
+                                            disabled={!selectedLocalBody || isLoadingVillages || (selectedDistrict && !selectedDistrict.has_published_data)}
                                             className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm font-bold text-slate-800 focus:bg-white focus:border-blue-600 focus:ring-2 focus:ring-blue-100 transition cursor-pointer appearance-none disabled:opacity-50 disabled:cursor-not-allowed"
                                         >
                                             <option value="">
@@ -631,8 +662,8 @@ export const JantriCustomerView = ({ onNavigate }) => {
                         {selectedAreaType === 'RURAL' && (() => {
                             const agriInfo = categories.find(c => c.code === 'AGRICULTURE');
                             const naInfo = categories.find(c => c.code === 'NON_AGRICULTURE');
-                            const agriDisabled = Boolean(selectedDistrictId && agriInfo && !agriInfo.is_available);
-                            const naDisabled = Boolean(selectedDistrictId && naInfo && !naInfo.is_available);
+                            const agriDisabled = Boolean(selectedDistrictId && (!isDistrictAvailable || (agriInfo && !agriInfo.is_available)));
+                            const naDisabled = Boolean(selectedDistrictId && (!isDistrictAvailable || (naInfo && !naInfo.is_available)));
                             return (
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                     <button
@@ -659,8 +690,8 @@ export const JantriCustomerView = ({ onNavigate }) => {
                                             </div>
                                         </div>
                                         {selectedDistrictId && agriInfo && (
-                                            <span className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-black ${agriInfo.is_available ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'}`}>
-                                                {agriInfo.is_available ? '✓ ઉપલબ્ધ' : 'હાલ ઉપલબ્ધ નથી'}
+                                            <span className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-black ${isDistrictAvailable && agriInfo.is_available ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'}`}>
+                                                {isDistrictAvailable && agriInfo.is_available ? '✓ ઉપલબ્ધ' : 'હાલ ઉપલબ્ધ નથી'}
                                             </span>
                                         )}
                                     </button>
@@ -689,8 +720,8 @@ export const JantriCustomerView = ({ onNavigate }) => {
                                             </div>
                                         </div>
                                         {selectedDistrictId && naInfo && (
-                                            <span className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-black ${naInfo.is_available ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'}`}>
-                                                {naInfo.is_available ? '✓ ઉપલબ્ધ' : 'હાલ ઉપલબ્ધ નથી'}
+                                            <span className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-black ${isDistrictAvailable && naInfo.is_available ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'}`}>
+                                                {isDistrictAvailable && naInfo.is_available ? '✓ ઉપલબ્ધ' : 'હાલ ઉપલબ્ધ નથી'}
                                             </span>
                                         )}
                                     </button>
@@ -701,7 +732,7 @@ export const JantriCustomerView = ({ onNavigate }) => {
                         {selectedAreaType === 'NAGARPALIKA' && (() => {
                             const combInfo = categories.find(c => c.code === 'COMBINED');
                             const npNaInfo = categories.find(c => c.code === 'NON_AGRICULTURE');
-                            const combDisabled = Boolean(selectedDistrictId && combInfo && !combInfo.is_available);
+                            const combDisabled = Boolean(selectedDistrictId && (!isDistrictAvailable || (combInfo && !combInfo.is_available)));
                             return (
                                 <div className="grid grid-cols-1 gap-3">
                                     <button
@@ -726,8 +757,8 @@ export const JantriCustomerView = ({ onNavigate }) => {
                                             </div>
                                         </div>
                                         {selectedDistrictId && combInfo && (
-                                            <span className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-black ${combInfo.is_available ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'}`}>
-                                                {combInfo.is_available ? '✓ ઉપલબ્ધ' : 'હાલ ઉપલબ્ધ નથી'}
+                                            <span className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-black ${isDistrictAvailable && combInfo.is_available ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'}`}>
+                                                {isDistrictAvailable && combInfo.is_available ? '✓ ઉપલબ્ધ' : 'હાલ ઉપલબ્ધ નથી'}
                                             </span>
                                         )}
                                     </button>
@@ -763,7 +794,7 @@ export const JantriCustomerView = ({ onNavigate }) => {
 
                         {selectedAreaType === 'CORPORATION' && (() => {
                             const corpInfo = categories.find(c => c.code === 'URBAN_RATES');
-                            const corpDisabled = Boolean(selectedDistrictId && corpInfo && !corpInfo.is_available);
+                            const corpDisabled = Boolean(selectedDistrictId && (!isDistrictAvailable || (corpInfo && !corpInfo.is_available)));
                             return (
                                 <div className="grid grid-cols-1 gap-3">
                                     <button
@@ -788,8 +819,8 @@ export const JantriCustomerView = ({ onNavigate }) => {
                                             </div>
                                         </div>
                                         {selectedDistrictId && corpInfo && (
-                                            <span className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-black ${corpInfo.is_available ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'}`}>
-                                                {corpInfo.is_available ? '✓ ઉપલબ્ધ' : 'હાલ ઉપલબ્ધ નથી'}
+                                            <span className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-black ${isDistrictAvailable && corpInfo.is_available ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'}`}>
+                                                {isDistrictAvailable && corpInfo.is_available ? '✓ ઉપલબ્ધ' : 'હાલ ઉપલબ્ધ નથી'}
                                             </span>
                                         )}
                                     </button>
@@ -994,12 +1025,24 @@ export const JantriCustomerView = ({ onNavigate }) => {
                 )}
 
                 {!lookupResult && !isLookingUp && (
-                    <div className="bg-blue-50/60 border border-blue-200/70 rounded-2xl p-6 text-center text-xs text-blue-900 font-bold space-y-1">
-                        <div>👆 કૃપા કરીને ઉપર આપેલ યાદીમાંથી જિલ્લો, વિસ્તારનો પ્રકાર, તાલુકો અને ગામ/વિસ્તાર પસંદ કરો.</div>
-                        <div className="text-[11px] text-blue-700/80 font-normal">
-                            પસંદગી પૂર્ણ થતાં જ સત્તાવાર જંત્રી પીડીએફ પેજ અને સત્તાવાર દર પત્રક સ્ક્રીન પર દેખાશે.
+                    selectedDistrictId && selectedDistrict && !selectedDistrict.has_published_data ? (
+                        <div className="bg-amber-50 border border-amber-200 rounded-2xl p-6 sm:p-8 text-center space-y-2 shadow-xs">
+                            <div className="text-3xl">⚠️</div>
+                            <h3 className="text-base sm:text-lg font-black text-amber-900">
+                                આ જિલ્લામાં જંત્રી સેવા હાલમાં ઉપલબ્ધ નથી.
+                            </h3>
+                            <p className="text-xs sm:text-sm text-amber-800/80 max-w-md mx-auto leading-relaxed">
+                                પસંદ કરેલ જિલ્લા ({selectedDistrict.name_gu}) માટે સત્તાવાર જંત્રી દરો ડિજિટાઈઝેશન અથવા મંજૂરી પ્રક્રિયા હેઠળ છે. દસ્તાવેજ અપલોડ થઈ સમીક્ષા પૂર્ણ થતાં જ અહીં સીધો ઉપલબ્ધ થશે.
+                            </p>
                         </div>
-                    </div>
+                    ) : (
+                        <div className="bg-blue-50/60 border border-blue-200/70 rounded-2xl p-6 text-center text-xs text-blue-900 font-bold space-y-1">
+                            <div>👆 કૃપા કરીને ઉપર આપેલ યાદીમાંથી જિલ્લો, વિસ્તારનો પ્રકાર, તાલુકો અને ગામ/વિસ્તાર પસંદ કરો.</div>
+                            <div className="text-[11px] text-blue-700/80 font-normal">
+                                પસંદગી પૂર્ણ થતાં જ સત્તાવાર જંત્રી પીડીએફ પેજ અને સત્તાવાર દર પત્રક સ્ક્રીન પર દેખાશે.
+                            </div>
+                        </div>
+                    )
                 )}
 
             </div>
