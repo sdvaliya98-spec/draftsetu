@@ -186,7 +186,7 @@ export const JantriCustomerView = ({ onNavigate }) => {
             try {
                 setIsLoadingVillages(true);
                 const res = await fetch(
-                    `/api/jantri/villages?district_id=${selectedDistrictId}&taluka_id=${selectedTalukaId}&area_type=RURAL&all=false`
+                    `/api/jantri/villages?district_id=${selectedDistrictId}&taluka_id=${encodeURIComponent(selectedTalukaId)}&area_type=RURAL&all=false`
                 );
                 if (res.ok && isMounted) {
                     const data = await res.json();
@@ -249,8 +249,8 @@ export const JantriCustomerView = ({ onNavigate }) => {
         if (!selectedDistrictId) return;
         let isMounted = true;
         let catUrl = `/api/jantri/categories?district_id=${selectedDistrictId}&area_type=${selectedAreaType}`;
-        if (selectedTalukaId) catUrl += `&taluka_id=${selectedTalukaId}`;
-        if (selectedVillageId) catUrl += `&village_id=${selectedVillageId}`;
+        if (selectedTalukaId) catUrl += `&taluka_id=${encodeURIComponent(selectedTalukaId)}`;
+        if (selectedVillageId) catUrl += `&village_id=${encodeURIComponent(selectedVillageId)}`;
         fetch(catUrl)
             .then(r => r.ok ? r.json() : [])
             .then(data => { if (isMounted && Array.isArray(data)) setCategories(data); })
@@ -281,9 +281,14 @@ export const JantriCustomerView = ({ onNavigate }) => {
 
                 let url = '';
                 if (selectedAreaType === 'RURAL') {
-                    const vilIdInt = parseInt(selectedVillageId, 10);
-                    url = `/api/jantri/lookup?district_id=${selectedDistrictId}&taluka_id=${selectedTalukaId}&area_type=RURAL&category_code=${selectedCategoryCode}`;
-                    url += vilIdInt < 0 ? `&mapping_id=${Math.abs(vilIdInt)}` : `&village_id=${vilIdInt}`;
+                    const talParam = encodeURIComponent(selectedTalukaId);
+                    url = `/api/jantri/lookup?district_id=${selectedDistrictId}&taluka_id=${talParam}&area_type=RURAL&category_code=${selectedCategoryCode}`;
+                    if (typeof selectedVillageId === 'string' && selectedVillageId.startsWith('raw:')) {
+                        url += `&village_id=${encodeURIComponent(selectedVillageId)}`;
+                    } else {
+                        const vilIdInt = parseInt(selectedVillageId, 10);
+                        url += vilIdInt < 0 ? `&mapping_id=${Math.abs(vilIdInt)}` : `&village_id=${vilIdInt}`;
+                    }
                 } else {
                     url = `/api/jantri/lookup?mapping_id=${selectedMappingId}&area_type=${selectedAreaType}`;
                 }

@@ -530,8 +530,10 @@ def get_jantri_talukas(
 ):
     """
     Returns talukas belonging strictly to district_id with published document indicators.
+    Also returns distinct raw PDF talukas for published mappings without master taluka_id.
     """
     from backend.services import jantri_master
+    import re
 
     filter_args = [
         models.JantriVillageMapping.district_id == district_id,
@@ -544,6 +546,7 @@ def get_jantri_talukas(
 
     rows = db.query(
         models.JantriVillageMapping.taluka_id,
+        models.JantriVillageMapping.raw_taluka_name,
         models.JantriVillageMapping.area_type,
         models.JantriCategory.code,
         func.count(models.JantriVillageMapping.id),
@@ -553,17 +556,32 @@ def get_jantri_talukas(
         models.JantriCategory, models.JantriVillageMapping.category_id == models.JantriCategory.id
     ).filter(*filter_args).group_by(
         models.JantriVillageMapping.taluka_id,
+        models.JantriVillageMapping.raw_taluka_name,
         models.JantriVillageMapping.area_type,
         models.JantriCategory.code,
     ).all()
 
     published_counts: Dict[int, int] = {}
-    for t_id, row_at, cat_code, cnt in rows:
-        if not t_id:
-            continue
+    raw_talukas: Dict[str, dict] = {}
+
+    for t_id, raw_tal, row_at, cat_code, cnt in rows:
         if not jantri_master.is_category_enabled_for_district(db, district_id, row_at or "RURAL", cat_code):
             continue
-        published_counts[t_id] = published_counts.get(t_id, 0) + cnt
+        if t_id:
+            published_counts[t_id] = published_counts.get(t_id, 0) + cnt
+        elif raw_tal and raw_tal.strip():
+            raw_clean = raw_tal.strip()
+            norm_key = re.sub(r'\s+', ' ', raw_clean).upper()
+            if norm_key not in raw_talukas:
+                raw_talukas[norm_key] = {
+                    "id": f"raw:{raw_clean}",
+                    "district_id": district_id,
+                    "name_gu": raw_clean,
+                    "name_en": raw_clean,
+                    "has_published_data": True,
+                    "published_villages_count": 0,
+                }
+            raw_talukas[norm_key]["published_villages_count"] += cnt
 
     query = db.query(models.JantriTaluka).join(
         models.JantriDistrict, models.JantriTaluka.district_id == models.JantriDistrict.id
@@ -578,7 +596,8 @@ def get_jantri_talukas(
         query = query.filter(models.JantriTaluka.id.in_(list(published_counts.keys())))
 
     talukas = query.order_by(models.JantriTaluka.name_gu).all()
-    return [
+
+    res = [
         {
             "id": t.id,
             "district_id": t.district_id,
@@ -590,10 +609,15 @@ def get_jantri_talukas(
         for t in talukas
     ]
 
+    for raw_item in raw_talukas.values():
+        res.append(raw_item)
+
+    return res
+
 
 @router.get("/villages")
 def get_jantri_villages(
-    taluka_id: int = Query(...),
+    taluka_id: str = Query(...),
     district_id: Optional[int] = Query(None),
     area_type: Optional[str] = Query(None),
     all_villages: bool = Query(False, alias="all"),
@@ -601,12 +625,67 @@ def get_jantri_villages(
 ):
     """
     Returns villages for a specific taluka (validating district_id -> taluka_id if district_id is given).
+    Supports numeric master taluka_id or 'raw:<raw_taluka_name>' for PDF-first discovery.
     If all_villages=False, returns only villages with published Jantri documents.
     Also includes unlinked published mappings (such as Corporation TP Schemes or Localities).
     """
+    from backend.services import jantri_master
+    import re
+
+    is_raw_taluka = str(taluka_id).startswith("raw:")
+
+    if is_raw_taluka:
+        raw_taluka_name = str(taluka_id)[4:].strip()
+        filter_args = [
+            models.JantriVillageMapping.is_published == True,
+            models.JantriVillageMapping.approval_status == "Approved",
+            models.JantriDocument.scan_status == "COMPLETED",
+            func.upper(func.trim(models.JantriVillageMapping.raw_taluka_name)) == raw_taluka_name.upper(),
+        ]
+        if district_id is not None:
+            filter_args.append(models.JantriVillageMapping.district_id == district_id)
+        if area_type and area_type != "ALL":
+            filter_args.append(models.JantriVillageMapping.area_type == area_type)
+
+        rows = db.query(
+            models.JantriVillageMapping,
+            models.JantriCategory.code,
+        ).join(
+            models.JantriDocument, models.JantriVillageMapping.document_id == models.JantriDocument.id
+        ).outerjoin(
+            models.JantriCategory, models.JantriVillageMapping.category_id == models.JantriCategory.id
+        ).filter(*filter_args).all()
+
+        raw_villages: Dict[str, dict] = {}
+        for m, cat_code in rows:
+            if district_id and not jantri_master.is_category_enabled_for_district(
+                db, district_id, m.area_type or "RURAL", cat_code
+            ):
+                continue
+
+            raw_vil = (m.raw_village_name or "").strip()
+            if not raw_vil:
+                continue
+
+            norm_vil_key = re.sub(r'\s+', ' ', raw_vil).upper()
+            if norm_vil_key not in raw_villages:
+                raw_villages[norm_vil_key] = {
+                    "id": f"raw:{raw_vil}",
+                    "taluka_id": taluka_id,
+                    "name_gu": raw_vil,
+                    "name_en": raw_vil,
+                    "has_published_data": True,
+                }
+
+        res = list(raw_villages.values())
+        res.sort(key=lambda item: item["name_gu"] or "")
+        return res
+
+    # Numeric master taluka ID path
+    numeric_taluka_id = int(taluka_id)
     if district_id is not None:
         tal_ok = db.query(models.JantriTaluka).filter(
-            models.JantriTaluka.id == taluka_id,
+            models.JantriTaluka.id == numeric_taluka_id,
             models.JantriTaluka.district_id == district_id,
             models.JantriTaluka.is_active == True,
             models.JantriTaluka.is_deleted == False,
@@ -615,7 +694,7 @@ def get_jantri_villages(
             return []
 
     filter_args = [
-        models.JantriVillageMapping.taluka_id == taluka_id,
+        models.JantriVillageMapping.taluka_id == numeric_taluka_id,
         models.JantriVillageMapping.is_published == True
     ]
     if district_id is not None:
@@ -634,7 +713,7 @@ def get_jantri_villages(
     ).join(
         models.JantriDistrict, models.JantriTaluka.district_id == models.JantriDistrict.id
     ).filter(
-        models.JantriVillage.taluka_id == taluka_id,
+        models.JantriVillage.taluka_id == numeric_taluka_id,
         models.JantriVillage.is_active == True,
         models.JantriVillage.is_deleted == False,
         models.JantriTaluka.is_active == True,
@@ -666,7 +745,7 @@ def get_jantri_villages(
     parent_ok = db.query(models.JantriTaluka).join(
         models.JantriDistrict, models.JantriTaluka.district_id == models.JantriDistrict.id
     ).filter(
-        models.JantriTaluka.id == taluka_id,
+        models.JantriTaluka.id == numeric_taluka_id,
         models.JantriTaluka.is_active == True,
         models.JantriTaluka.is_deleted == False,
         models.JantriDistrict.is_active == True,
@@ -674,7 +753,7 @@ def get_jantri_villages(
     ).first()
 
     unlinked_filters = [
-        models.JantriVillageMapping.taluka_id == taluka_id,
+        models.JantriVillageMapping.taluka_id == numeric_taluka_id,
         models.JantriVillageMapping.village_id == None,
         models.JantriVillageMapping.is_published == True
     ]
@@ -702,8 +781,8 @@ def get_jantri_villages(
 @router.get("/categories")
 def get_jantri_categories(
     district_id: Optional[int] = Query(None),
-    taluka_id: Optional[int] = Query(None),
-    village_id: Optional[int] = Query(None),
+    taluka_id: Optional[str] = Query(None),
+    village_id: Optional[str] = Query(None),
     area_type: Optional[str] = Query(None),
     db: Session = Depends(database.get_db)
 ):
@@ -736,12 +815,27 @@ def get_jantri_categories(
         if district_id:
             pub_filters.append(models.JantriVillageMapping.district_id == district_id)
         if taluka_id:
-            pub_filters.append(models.JantriVillageMapping.taluka_id == taluka_id)
-        if village_id:
-            if village_id < 0:
-                pub_filters.append(models.JantriVillageMapping.id == abs(village_id))
+            if isinstance(taluka_id, str) and taluka_id.startswith("raw:"):
+                raw_t = taluka_id[4:].strip()
+                pub_filters.append(func.upper(func.trim(models.JantriVillageMapping.raw_taluka_name)) == raw_t.upper())
             else:
-                pub_filters.append(models.JantriVillageMapping.village_id == village_id)
+                try:
+                    pub_filters.append(models.JantriVillageMapping.taluka_id == int(taluka_id))
+                except ValueError:
+                    pub_filters.append(func.upper(func.trim(models.JantriVillageMapping.raw_taluka_name)) == str(taluka_id).strip().upper())
+        if village_id:
+            if isinstance(village_id, str) and village_id.startswith("raw:"):
+                raw_v = village_id[4:].strip()
+                pub_filters.append(func.upper(func.trim(models.JantriVillageMapping.raw_village_name)) == raw_v.upper())
+            else:
+                try:
+                    vil_int = int(village_id)
+                    if vil_int < 0:
+                        pub_filters.append(models.JantriVillageMapping.id == abs(vil_int))
+                    else:
+                        pub_filters.append(models.JantriVillageMapping.village_id == vil_int)
+                except ValueError:
+                    pub_filters.append(func.upper(func.trim(models.JantriVillageMapping.raw_village_name)) == str(village_id).strip().upper())
 
         pub_count = db.query(models.JantriVillageMapping).filter(*pub_filters).count()
         has_published = bool(is_enabled and pub_count > 0)
@@ -766,8 +860,8 @@ def get_jantri_categories(
 @router.get("/lookup")
 def lookup_jantri_document(
     district_id: Optional[int] = Query(None),
-    taluka_id: Optional[int] = Query(None),
-    village_id: Optional[int] = Query(None),
+    taluka_id: Optional[str] = Query(None),
+    village_id: Optional[str] = Query(None),
     mapping_id: Optional[int] = Query(None),
     area_type: Optional[str] = Query(None),
     category_id: Optional[int] = Query(None),
@@ -814,15 +908,33 @@ def lookup_jantri_document(
 
         filter_args = [
             models.JantriVillageMapping.district_id == district_id,
-            models.JantriVillageMapping.taluka_id == taluka_id,
             models.JantriVillageMapping.is_published == True
         ]
-        if village_id is not None:
-            if village_id < 0:
-                # Synthetic ID for unlinked mapping: id = -mapping_id
-                filter_args.append(models.JantriVillageMapping.id == abs(village_id))
+        if taluka_id is not None:
+            if isinstance(taluka_id, str) and taluka_id.startswith("raw:"):
+                raw_t = taluka_id[4:].strip()
+                filter_args.append(func.upper(func.trim(models.JantriVillageMapping.raw_taluka_name)) == raw_t.upper())
             else:
-                filter_args.append(models.JantriVillageMapping.village_id == village_id)
+                try:
+                    tal_int = int(taluka_id)
+                    filter_args.append(models.JantriVillageMapping.taluka_id == tal_int)
+                except ValueError:
+                    filter_args.append(func.upper(func.trim(models.JantriVillageMapping.raw_taluka_name)) == str(taluka_id).strip().upper())
+
+        if village_id is not None:
+            if isinstance(village_id, str) and village_id.startswith("raw:"):
+                raw_v = village_id[4:].strip()
+                filter_args.append(func.upper(func.trim(models.JantriVillageMapping.raw_village_name)) == raw_v.upper())
+            else:
+                try:
+                    vil_int = int(village_id)
+                    if vil_int < 0:
+                        # Synthetic ID for unlinked mapping: id = -mapping_id
+                        filter_args.append(models.JantriVillageMapping.id == abs(vil_int))
+                    else:
+                        filter_args.append(models.JantriVillageMapping.village_id == vil_int)
+                except ValueError:
+                    filter_args.append(func.upper(func.trim(models.JantriVillageMapping.raw_village_name)) == str(village_id).strip().upper())
 
         if area_type and area_type != "ALL":
             filter_args.append(models.JantriVillageMapping.area_type == area_type)
@@ -843,8 +955,18 @@ def lookup_jantri_document(
         unpub_filter = [models.JantriVillageMapping.district_id == district_id]
         if area_type and area_type != "ALL":
             unpub_filter.append(models.JantriVillageMapping.area_type == area_type)
-        if village_id and village_id > 0:
-            unpub_filter.append(models.JantriVillageMapping.village_id == village_id)
+        if village_id is not None:
+            if isinstance(village_id, str) and village_id.startswith("raw:"):
+                raw_v = village_id[4:].strip()
+                unpub_filter.append(func.upper(func.trim(models.JantriVillageMapping.raw_village_name)) == raw_v.upper())
+            else:
+                try:
+                    vil_int = int(village_id)
+                    if vil_int > 0:
+                        unpub_filter.append(models.JantriVillageMapping.village_id == vil_int)
+                except ValueError:
+                    unpub_filter.append(func.upper(func.trim(models.JantriVillageMapping.raw_village_name)) == str(village_id).strip().upper())
+
         unpublished_mapping = db.query(models.JantriVillageMapping).filter(*unpub_filter).first()
 
         return {
@@ -876,8 +998,12 @@ def lookup_jantri_document(
         return {"found": False, "message": "પસંદ કરેલ તાલુકો અને ગામનો સંબંધ માન્ય નથી."}
     if district_id and district.id != district_id:
         return {"found": False, "message": "પસંદ કરેલ જિલ્લો મેચ થતો નથી."}
-    if taluka_id and taluka and taluka.id != taluka_id:
-        return {"found": False, "message": "પસંદ કરેલ તાલુકો મેચ થતો નથી."}
+    if taluka_id and taluka and not str(taluka_id).startswith("raw:"):
+        try:
+            if taluka.id != int(taluka_id):
+                return {"found": False, "message": "પસંદ કરેલ તાલુકો મેચ થતો નથી."}
+        except ValueError:
+            pass
 
     # Enforce District Availability flag on customer lookup
     from backend.services import jantri_master
@@ -943,16 +1069,55 @@ def get_jantri_pdf_slice(
     if not mapping:
         raise HTTPException(status_code=404, detail="Jantri mapping not found.")
 
-    if not mapping.is_published:
-        if not check_is_admin_request(request, token, db):
+    doc = mapping.document
+    if not doc or not doc.file_path or not os.path.exists(doc.file_path):
+        raise HTTPException(status_code=404, detail="Original Jantri PDF document file not found on server.")
+
+    # Page slice bounds validation
+    total_pages = doc.total_pages or 0
+    start_page = mapping.pdf_start_page
+    end_page = mapping.pdf_end_page
+    if start_page is None or end_page is None or start_page < 1 or end_page < start_page:
+        raise HTTPException(status_code=400, detail="Invalid page range for mapping.")
+    if total_pages > 0 and end_page > total_pages:
+        raise HTTPException(status_code=400, detail="Page range exceeds document total pages.")
+
+    is_admin = check_is_admin_request(request, token, db)
+    if not is_admin:
+        if not mapping.is_published:
             raise HTTPException(
                 status_code=403,
                 detail="આ જંત્રી મેપિંગ હજુ સુધી પ્રસિદ્ધ થયેલ નથી. માત્ર એડમિન એક્સેસ માન્ય છે."
             )
-
-    doc = mapping.document
-    if not doc or not os.path.exists(doc.file_path):
-        raise HTTPException(status_code=404, detail="Original Jantri PDF document file not found on server.")
+        if mapping.approval_status != "Approved":
+            raise HTTPException(
+                status_code=403,
+                detail="આ જંત્રી મેપિંગ મંજૂર થયેલ નથી."
+            )
+        if doc.scan_status != "COMPLETED":
+            raise HTTPException(
+                status_code=403,
+                detail="દસ્તાવેજ પ્રક્રિયા પૂર્ણ થયેલ નથી."
+            )
+        # Check district category availability
+        from backend.services import jantri_master
+        cat_code = mapping.category.code if mapping.category else None
+        if mapping.district_id and not jantri_master.is_category_enabled_for_district(
+            db, mapping.district_id, mapping.area_type or "RURAL", cat_code
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="પસંદ કરેલ જિલ્લા/વિસ્તાર માટે આ જંત્રી કેટેગરી હાલ ઉપલબ્ધ નથી."
+            )
+        # For raw/unmapped rural mappings: raw_taluka_name and raw_village_name must be non-empty strings
+        area_type = (mapping.area_type or "RURAL").upper()
+        if area_type == "RURAL":
+            is_raw_unmapped = (mapping.taluka_id is None or mapping.village_id is None)
+            if is_raw_unmapped:
+                if not mapping.raw_taluka_name or not mapping.raw_taluka_name.strip():
+                    raise HTTPException(status_code=400, detail="Rural mapping missing taluka name.")
+                if not mapping.raw_village_name or not mapping.raw_village_name.strip():
+                    raise HTTPException(status_code=400, detail="Rural mapping missing village name.")
 
     # Slice cache path: backend/uploads/jantri_slices/slice_{mapping_id}_{start}_{end}.pdf
     slice_filename = f"slice_{mapping.id}_{mapping.pdf_start_page}_{mapping.pdf_end_page}.pdf"
@@ -972,7 +1137,10 @@ def get_jantri_pdf_slice(
 
     import urllib.parse
     safe_ascii_name = f"Jantri_Mapping_{mapping.id}_{mapping.pdf_start_page}_{mapping.pdf_end_page}.pdf"
-    encoded_utf8_name = urllib.parse.quote(f"Jantri_{mapping.raw_village_name}_{mapping.raw_taluka_name}.pdf")
+    vil_name = mapping.raw_village_name or (mapping.village.name_gu if mapping.village else "")
+    tal_name = mapping.raw_taluka_name or (mapping.taluka.name_gu if mapping.taluka else "")
+    utf8_slug = f"Jantri_{vil_name}_{tal_name}".strip("_")
+    encoded_utf8_name = urllib.parse.quote(f"{utf8_slug}.pdf") if utf8_slug else safe_ascii_name
     disposition_header = f"inline; filename=\"{safe_ascii_name}\"; filename*=UTF-8''{encoded_utf8_name}"
 
     return FileResponse(
@@ -1854,11 +2022,7 @@ def admin_manual_assign_master(
     if not mapping:
         raise HTTPException(status_code=404, detail="Mapping not found.")
 
-    if mapping.is_published:
-        raise HTTPException(
-            status_code=409,
-            detail="Published mapping cannot be reassigned directly; unpublish it first."
-        )
+    was_published = bool(mapping.is_published)
 
     target_taluka_id = payload.taluka_id if payload.taluka_id is not None else mapping.taluka_id
 
@@ -1926,7 +2090,7 @@ def admin_manual_assign_master(
     mapping.village_id = next_village_id
     if payload.notes is not None:
         mapping.notes = payload.notes
-    mapping.is_published = False
+    mapping.is_published = was_published
     mapping.reviewed_by = admin.username
     mapping.reviewed_at = now
     mapping.updated_at = now
@@ -1983,11 +2147,7 @@ def admin_undo_manual_assign(
     if not mapping:
         raise HTTPException(status_code=404, detail="Mapping not found.")
 
-    if mapping.is_published:
-        raise HTTPException(
-            status_code=409,
-            detail="Published mapping cannot be undone directly; unpublish it first."
-        )
+    was_published = bool(mapping.is_published)
 
     latest_log = (
         db.query(models.JantriAuditLog)
@@ -2045,7 +2205,7 @@ def admin_undo_manual_assign(
     mapping.taluka_id = prev_tal_id
     mapping.village_id = prev_vil_id
     mapping.notes = prev_state.get("notes")
-    mapping.is_published = False
+    mapping.is_published = was_published
     mapping.reviewed_by = admin.username
     mapping.reviewed_at = now
     mapping.updated_at = now
