@@ -58,6 +58,7 @@ def seed_database():
             # Submenus for HELP CENTER
             ("User Guide", "page:user-guide", "📖", parents["HELP CENTER"], 1, True, "page", None),
             ("FAQs", "page:faqs", "💡", parents["HELP CENTER"], 2, True, "page", None),
+            ("જંત્રી (Jantri Rate)", "jantri", "📑", parents["HELP CENTER"], 3, True, "page", None),
         ]
         
         for label, url, icon, parent_id, order, active, mtype, tpl_id in submenus:

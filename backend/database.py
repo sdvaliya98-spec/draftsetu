@@ -96,10 +96,11 @@ def get_db():
     finally:
         db.close()
 
-def ensure_schema_up_to_date():
-    """Safely adds missing columns to SQLite or PostgreSQL database if they don't exist."""
+def ensure_schema_up_to_date(target_engine=None):
+    """Safely adds missing columns and default system entries to SQLite or PostgreSQL database if they don't exist."""
+    db_engine = target_engine or engine
     try:
-        inspector = inspect(engine)
+        inspector = inspect(db_engine)
         table_names = inspector.get_table_names()
         
         # Check db_templates
@@ -115,7 +116,7 @@ def ensure_schema_up_to_date():
                 "document_secondary_field": "VARCHAR",
                 "credit_cost": "INTEGER DEFAULT 10"
             }
-            with engine.begin() as conn:
+            with db_engine.begin() as conn:
                 for col, col_type in missing_cols.items():
                     if col not in columns:
                         logger.info(f"🛠️ Adding missing column '{col}' to db_templates table...")
@@ -123,7 +124,7 @@ def ensure_schema_up_to_date():
 
             # Check and migrate legacy templates where 100% of fields were automatically marked required:true
             try:
-                with engine.begin() as conn:
+                with db_engine.begin() as conn:
                     rows = conn.execute(text("SELECT id, fields_json FROM db_templates WHERE fields_json IS NOT NULL AND fields_json != ''")).fetchall()
                     for row_id, f_json in rows:
                         if not f_json:
@@ -160,7 +161,7 @@ def ensure_schema_up_to_date():
                 "template_id": "VARCHAR",
                 "document_name": "VARCHAR"
             }
-            with engine.begin() as conn:
+            with db_engine.begin() as conn:
                 for col, col_type in ds_missing_cols.items():
                     if col not in columns:
                         logger.info(f"🛠️ Adding missing column '{col}' to document_submissions table...")
@@ -173,11 +174,73 @@ def ensure_schema_up_to_date():
                 "type": "TEXT DEFAULT 'page'",
                 "template_id": "TEXT"
             }
-            with engine.begin() as conn:
+            with db_engine.begin() as conn:
                 for col, col_type in menu_missing_cols.items():
                     if col not in columns:
                         logger.info(f"🛠️ Adding missing column '{col}' to menu_items table...")
                         conn.execute(text(f"ALTER TABLE menu_items ADD COLUMN {col} {col_type}"))
+
+            # Ensure 'જંત્રી (Jantri Rate)' is present under HELP CENTER
+            try:
+                with db_engine.begin() as conn:
+                    # 1. Locate HELP CENTER parent by stable name/label (with fallback to id=5 if label altered)
+                    help_center_row = conn.execute(
+                        text(
+                            "SELECT id, label FROM menu_items "
+                            "WHERE parent_id IS NULL AND (UPPER(label) LIKE '%HELP CENTER%' OR id = 5) "
+                            "ORDER BY CASE WHEN UPPER(label) LIKE '%HELP CENTER%' THEN 0 ELSE 1 END, id ASC"
+                        )
+                    ).first()
+
+                    if help_center_row:
+                        help_center_id = help_center_row[0]
+
+                        # 2. Check for an existing Jantri menu item under that parent
+                        existing_jantri = conn.execute(
+                            text(
+                                "SELECT id, is_active FROM menu_items "
+                                "WHERE parent_id = :parent_id AND (url IN ('jantri', '/jantri') OR label LIKE '%જંત્રી%')"
+                            ),
+                            {"parent_id": help_center_id}
+                        ).first()
+
+                        if not existing_jantri:
+                            logger.info(
+                                f"🛠️ [Migration] Inserting missing 'જંત્રી (Jantri Rate)' menu item under HELP CENTER (parent_id={help_center_id})..."
+                            )
+                            conn.execute(
+                                text(
+                                    "INSERT INTO menu_items (label, url, icon, parent_id, order_index, is_active, type) "
+                                    "VALUES (:label, :url, :icon, :parent_id, :order_index, :is_active, :type)"
+                                ),
+                                {
+                                    "label": "જંત્રી (Jantri Rate)",
+                                    "url": "jantri",
+                                    "icon": "📑",
+                                    "parent_id": help_center_id,
+                                    "order_index": 3,
+                                    "is_active": True,
+                                    "type": "page",
+                                }
+                            )
+                        else:
+                            j_id, is_act = existing_jantri[0], existing_jantri[1]
+                            if not is_act:
+                                logger.warning(
+                                    f"⚠️ [Migration] Found inactive 'જંત્રી (Jantri Rate)' menu item (id={j_id}) under HELP CENTER; reactivating safely without duplicate..."
+                                )
+                                conn.execute(
+                                    text("UPDATE menu_items SET is_active = :is_active WHERE id = :id"),
+                                    {"is_active": True, "id": j_id}
+                                )
+                            else:
+                                logger.debug(
+                                    f"✅ [Migration] Active 'જંત્રી (Jantri Rate)' menu item already present (id={j_id}). No duplicate created."
+                                )
+                    else:
+                        logger.warning("⚠️ [Migration] HELP CENTER parent menu item not found; skipping Jantri menu item insertion.")
+            except Exception as menu_mig_err:
+                logger.error(f"⚠️ [Migration] Error ensuring Jantri menu item: {menu_mig_err}", exc_info=True)
 
         # Check users
         if "users" in table_names:
@@ -186,48 +249,48 @@ def ensure_schema_up_to_date():
             if "is_active" not in columns:
                 logger.info("🛠️ Adding missing column 'is_active' to users table...")
                 col_type = "BOOLEAN DEFAULT TRUE" if is_postgres else "BOOLEAN DEFAULT 1"
-                with engine.begin() as conn:
+                with db_engine.begin() as conn:
                     conn.execute(text(f"ALTER TABLE users ADD COLUMN is_active {col_type}"))
             if "birth_date" not in columns:
                 logger.info("🛠️ Adding missing column 'birth_date' to users table...")
-                with engine.begin() as conn:
+                with db_engine.begin() as conn:
                     conn.execute(text("ALTER TABLE users ADD COLUMN birth_date VARCHAR"))
             if "mobile_number" not in columns:
                 logger.info("🛠️ Adding missing column 'mobile_number' to users table...")
-                with engine.begin() as conn:
+                with db_engine.begin() as conn:
                     conn.execute(text("ALTER TABLE users ADD COLUMN mobile_number VARCHAR"))
             if "full_name" not in columns:
                 logger.info("🛠️ Adding missing column 'full_name' to users table...")
-                with engine.begin() as conn:
+                with db_engine.begin() as conn:
                     conn.execute(text("ALTER TABLE users ADD COLUMN full_name VARCHAR"))
             if "city" not in columns:
                 logger.info("🛠️ Adding missing column 'city' to users table...")
-                with engine.begin() as conn:
+                with db_engine.begin() as conn:
                     conn.execute(text("ALTER TABLE users ADD COLUMN city VARCHAR"))
             if "email" not in columns:
                 logger.info("🛠️ Adding missing column 'email' to users table...")
-                with engine.begin() as conn:
+                with db_engine.begin() as conn:
                     conn.execute(text("ALTER TABLE users ADD COLUMN email VARCHAR"))
             if "google_sub" not in columns:
                 logger.info("🛠️ Adding missing column 'google_sub' to users table...")
-                with engine.begin() as conn:
+                with db_engine.begin() as conn:
                     conn.execute(text("ALTER TABLE users ADD COLUMN google_sub VARCHAR"))
             if "auth_provider" not in columns:
                 logger.info("🛠️ Adding missing column 'auth_provider' to users table...")
-                with engine.begin() as conn:
+                with db_engine.begin() as conn:
                     conn.execute(text("ALTER TABLE users ADD COLUMN auth_provider VARCHAR DEFAULT 'local'"))
             if "avatar_url" not in columns:
                 logger.info("🛠️ Adding missing column 'avatar_url' to users table...")
-                with engine.begin() as conn:
+                with db_engine.begin() as conn:
                     conn.execute(text("ALTER TABLE users ADD COLUMN avatar_url VARCHAR"))
             if "email_verified" not in columns:
                 logger.info("🛠️ Adding missing column 'email_verified' to users table...")
                 col_type = "BOOLEAN DEFAULT FALSE" if is_postgres else "BOOLEAN DEFAULT 0"
-                with engine.begin() as conn:
+                with db_engine.begin() as conn:
                     conn.execute(text(f"ALTER TABLE users ADD COLUMN email_verified {col_type}"))
             if "document_limit" not in columns:
                 logger.info("🛠️ Adding missing column 'document_limit' to users table...")
-                with engine.begin() as conn:
+                with db_engine.begin() as conn:
                     conn.execute(text("ALTER TABLE users ADD COLUMN document_limit INTEGER DEFAULT 10"))
                     conn.execute(text("UPDATE users SET document_limit = 10 WHERE document_limit IS NULL"))
 
@@ -236,13 +299,13 @@ def ensure_schema_up_to_date():
             columns = [col["name"] for col in inspector.get_columns("activity_logs")]
             if "template_name" not in columns:
                 logger.info("🛠️ Adding missing column 'template_name' to activity_logs table...")
-                with engine.begin() as conn:
+                with db_engine.begin() as conn:
                     conn.execute(text("ALTER TABLE activity_logs ADD COLUMN template_name VARCHAR"))
 
         # Check / Create payment_orders table
         if "payment_orders" not in table_names:
             logger.info("🛠️ Creating 'payment_orders' table...")
-            with engine.begin() as conn:
+            with db_engine.begin() as conn:
                 is_postgres = "postgresql" in settings.DATABASE_URL
                 if is_postgres:
                     conn.execute(text("""
@@ -298,7 +361,7 @@ def ensure_schema_up_to_date():
         else:
             # Table exists, ensure all columns and indexes exist
             po_cols = [col["name"] for col in inspector.get_columns("payment_orders")]
-            with engine.begin() as conn:
+            with db_engine.begin() as conn:
                 if "error_code" not in po_cols:
                     conn.execute(text("ALTER TABLE payment_orders ADD COLUMN error_code VARCHAR"))
                 if "error_description" not in po_cols:
@@ -325,7 +388,7 @@ def ensure_schema_up_to_date():
             ("menu_items", "ix_menu_items_is_active", "is_active"),
         ]
 
-        with engine.begin() as conn:
+        with db_engine.begin() as conn:
             for tbl, idx_name, col in indexes_to_ensure:
                 if tbl in table_names:
                     existing_indices = [idx["name"] for idx in inspector.get_indexes(tbl)]
@@ -338,7 +401,7 @@ def ensure_schema_up_to_date():
 
         if "users" in table_names:
             user_cols = [col["name"] for col in inspector.get_columns("users")]
-            with engine.begin() as conn:
+            with db_engine.begin() as conn:
                 if "role" not in user_cols:
                     conn.execute(text("ALTER TABLE users ADD COLUMN role VARCHAR NOT NULL DEFAULT 'user'"))
                 if "can_publish_jantri" not in user_cols:
@@ -348,7 +411,7 @@ def ensure_schema_up_to_date():
 
         if "jantri_audit_logs" in table_names:
             jal_cols = [col["name"] for col in inspector.get_columns("jantri_audit_logs")]
-            with engine.begin() as conn:
+            with db_engine.begin() as conn:
                 if "performed_by_id" not in jal_cols:
                     conn.execute(text("ALTER TABLE jantri_audit_logs ADD COLUMN performed_by_id INTEGER"))
                 if "performed_by_role" not in jal_cols:
