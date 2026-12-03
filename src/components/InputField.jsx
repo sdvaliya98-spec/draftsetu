@@ -325,7 +325,20 @@ const DateInputField = ({ value, onChange, disabled, borderClass, placeholder = 
         fp.toggle();
     };
 
-    const finalClass = className || `w-full px-3 py-2 border rounded focus:outline-none ${borderClass} ${disabled ? 'bg-gray-100 text-gray-500 cursor-not-allowed' : ''}`;
+    const finalClass = className || `w-full px-3 py-2 border rounded-lg text-sm text-slate-900 bg-white placeholder:text-slate-500 transition-all duration-150 min-h-[44px] focus:outline-none ${borderClass} ${disabled ? 'bg-slate-100 text-slate-400 cursor-not-allowed' : ''}`;
+
+    const handleInputFocusInternal = (e) => {
+        if (typeof onFocus === 'function') {
+            onFocus(e);
+        }
+        if (typeof window !== 'undefined' && window.innerWidth <= 768) {
+            setTimeout(() => {
+                if (inputRef.current) {
+                    inputRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }
+            }, 280);
+        }
+    };
 
     return (
         <div className="relative w-full">
@@ -335,7 +348,7 @@ const DateInputField = ({ value, onChange, disabled, borderClass, placeholder = 
                 value={displayVal}
                 onChange={handleInputChange}
                 onBlur={handleInputBlur}
-                onFocus={onFocus}
+                onFocus={handleInputFocusInternal}
                 placeholder={placeholder || "DD/MM/YYYY"}
                 disabled={disabled}
                 className={`${finalClass} pr-10`}
@@ -352,12 +365,12 @@ const DateInputField = ({ value, onChange, disabled, borderClass, placeholder = 
                 disabled={disabled}
                 tabIndex={0}
                 aria-label={`Open calendar for ${variable || 'date'}`}
-                title="Open calendar"
+                title="કૅલેન્ડર ખોલો (Open calendar)"
                 data-testid="calendar-toggle-btn"
                 data-field-key={variable}
-                className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-blue-600 focus:outline-none focus:text-blue-600 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
+                className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-500 hover:text-blue-600 focus:outline-none focus:text-blue-600 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 min-w-[40px] justify-center"
             >
-                <svg className="w-4 h-4 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <svg className="w-5 h-5 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
                 </svg>
             </button>
@@ -420,6 +433,19 @@ const AutoGrowingTextarea = ({
         return () => window.removeEventListener('resize', adjustHeight);
     }, [adjustHeight]);
 
+    const handleTextareaFocus = (e) => {
+        if (typeof onFocus === 'function') {
+            onFocus(e);
+        }
+        if (typeof window !== 'undefined' && window.innerWidth <= 768) {
+            setTimeout(() => {
+                if (textareaRef.current) {
+                    textareaRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }
+            }, 280);
+        }
+    };
+
     return (
         <textarea
             ref={textareaRef}
@@ -431,41 +457,88 @@ const AutoGrowingTextarea = ({
                 onChange(e.target.value);
                 adjustHeight();
             }}
-            onFocus={onFocus}
+            onFocus={handleTextareaFocus}
             placeholder={placeholder}
             disabled={disabled}
             rows={initialRows}
-            className={`w-full px-3 py-2 border rounded-lg text-sm leading-relaxed text-slate-800 focus:outline-none custom-scrollbar transition-[height] duration-75 resize-y font-sans ${borderClass} ${disabled ? 'bg-gray-100 text-gray-500 cursor-not-allowed' : 'bg-white'}`}
+            className={`w-full px-3 py-2 border rounded-lg text-sm sm:text-sm leading-relaxed text-slate-900 placeholder:text-slate-500 focus:outline-none custom-scrollbar transition-[height,border-color,box-shadow] duration-150 resize-y font-sans min-h-[44px] ${borderClass} ${disabled ? 'bg-slate-100 text-slate-400 cursor-not-allowed' : 'bg-white'}`}
             style={{ minHeight: `${(initialRows * 22) + 16}px` }}
         />
     );
 };
 
-const InputField = ({ label, value, onChange, type = "text", placeholder = "", disabled = false, options = [], error = null, required = false, variable = "", path = "" }) => {
+const InputField = ({
+    label,
+    value,
+    onChange,
+    type = "text",
+    placeholder = "",
+    disabled = false,
+    options = [],
+    error = null,
+    required = false,
+    variable = "",
+    path = "",
+    onFocus,
+    onBlur,
+    ...restProps
+}) => {
     const borderClass = error 
-        ? "border-red-300 focus:border-red-500 focus:ring-red-500 focus:ring-1" 
-        : "border-gray-300 focus:border-blue-500 focus:ring-1 focus:ring-blue-500";
+        ? "border-red-400 bg-red-50/20 text-red-900 focus:border-red-600 focus:ring-2 focus:ring-red-500/20"
+        : "border-slate-300 hover:border-slate-400 focus:border-blue-600 focus:ring-2 focus:ring-blue-500/20";
         
     const lowerVar = (variable || "").toLowerCase();
     const isAadhaar = lowerVar === "aadhaar" || lowerVar === "buyer_aadhaar" || lowerVar === "seller_aadhaar" || lowerVar.includes("aadhaar");
     const finalPlaceholder = isAadhaar ? "123456789012 / XXXX XXXX 4587" : placeholder;
 
     const focusPath = path || variable;
-    const triggerFocus = () => {
+    const triggerFocus = useCallback(() => {
         if (!focusPath) return;
         window.activeFocusedFieldPath = focusPath;
         window.dispatchEvent(new CustomEvent('focus-preview-field', { detail: { path: focusPath } }));
-    };
+    }, [focusPath]);
+
+    const handleInputFocus = useCallback((e) => {
+        if (typeof onFocus === 'function') {
+            onFocus(e);
+        }
+        triggerFocus();
+
+        // Mobile virtual keyboard visibility helper: scroll active input into view smoothly
+        if (typeof window !== 'undefined' && window.innerWidth <= 768) {
+            const targetEl = e?.target;
+            if (targetEl && typeof targetEl.scrollIntoView === 'function') {
+                setTimeout(() => {
+                    targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }, 280);
+            }
+        }
+    }, [onFocus, triggerFocus]);
+
+    const handleInputBlur = useCallback((e) => {
+        if (typeof onBlur === 'function') {
+            onBlur(e);
+        }
+    }, [onBlur]);
 
     return (
-        <div className="mb-4">
-            <div className="flex items-center justify-between gap-2 mb-1">
+        <div className="mb-4 input-field-container">
+            <div className="flex items-center justify-between gap-2 mb-1.5">
                 <label
                     htmlFor={variable ? `field-${variable}` : undefined}
-                    className="block text-sm font-semibold text-gray-700"
+                    className="flex items-center flex-wrap text-sm font-semibold text-slate-800 input-field-label"
                 >
-                    {label}
-                    {required && <span className="text-red-500 ml-1 font-bold">*</span>}
+                    <span>{label}</span>
+                    {required ? (
+                        <span className="inline-flex items-center text-red-600 font-bold ml-1.5 text-xs input-field-required-badge" title="આ ક્ષેત્ર ભરવું ફરજિયાત છે">
+                            * <span className="font-medium text-[11px] ml-0.5">(ફરજિયાત)</span>
+                            <span className="sr-only">ફરજિયાત ક્ષેત્ર</span>
+                        </span>
+                    ) : (
+                        <span className="inline-flex items-center text-slate-400 font-normal ml-1.5 text-[11px] input-field-optional-badge">
+                            (મરજિયાત)
+                        </span>
+                    )}
                 </label>
                 {focusPath && (
                     <button
@@ -486,7 +559,7 @@ const InputField = ({ label, value, onChange, type = "text", placeholder = "", d
                     variable={variable}
                     value={value}
                     onChange={onChange}
-                    onFocus={triggerFocus}
+                    onFocus={handleInputFocus}
                     placeholder={placeholder}
                     disabled={disabled}
                     borderClass={borderClass}
@@ -499,9 +572,10 @@ const InputField = ({ label, value, onChange, type = "text", placeholder = "", d
                     data-field-key={variable}
                     value={value}
                     onChange={e => onChange(e.target.value)}
-                    onFocus={triggerFocus}
+                    onFocus={handleInputFocus}
+                    onBlur={handleInputBlur}
                     disabled={disabled}
-                    className={`w-full px-3 py-2 border rounded bg-white focus:outline-none ${borderClass} ${disabled ? 'bg-gray-100 text-gray-500 cursor-not-allowed' : ''}`}
+                    className={`w-full px-3 py-2 border rounded-lg bg-white text-sm text-slate-900 min-h-[44px] focus:outline-none transition-all duration-150 ${borderClass} ${disabled ? 'bg-slate-100 text-slate-400 cursor-not-allowed' : ''}`}
                 >
                     <option value="">-- પસંદ કરો: {label} (Select) --</option>
                     {(window.parseOptionsList ? window.parseOptionsList(options) : options).map((opt, i) => (
@@ -512,7 +586,7 @@ const InputField = ({ label, value, onChange, type = "text", placeholder = "", d
                 <HybridDropdownField
                     value={value}
                     onChange={onChange}
-                    onFocus={triggerFocus}
+                    onFocus={handleInputFocus}
                     placeholder={placeholder}
                     disabled={disabled}
                     options={window.parseOptionsList ? window.parseOptionsList(options) : options}
@@ -526,7 +600,7 @@ const InputField = ({ label, value, onChange, type = "text", placeholder = "", d
                     disabled={disabled}
                     borderClass={borderClass}
                     placeholder={placeholder || "DD/MM/YYYY"}
-                    onFocus={triggerFocus}
+                    onFocus={handleInputFocus}
                     variable={variable}
                 />
             ) : (
@@ -537,14 +611,21 @@ const InputField = ({ label, value, onChange, type = "text", placeholder = "", d
                     type={type}
                     value={(type === 'number' && typeof value === 'string') ? value.replace(/,/g, '') : (value || "")}
                     onChange={e => onChange(e.target.value)}
-                    onFocus={triggerFocus}
+                    onFocus={handleInputFocus}
+                    onBlur={handleInputBlur}
                     placeholder={finalPlaceholder}
                     disabled={disabled}
-                    className={`w-full px-3 py-2 border rounded focus:outline-none ${borderClass} ${disabled ? 'bg-gray-100 text-gray-500 cursor-not-allowed' : ''}`}
+                    className={`w-full px-3 py-2 border rounded-lg text-sm text-slate-900 placeholder:text-slate-500 bg-white min-h-[44px] focus:outline-none transition-all duration-150 ${borderClass} ${disabled ? 'bg-slate-100 text-slate-400 cursor-not-allowed' : ''}`}
+                    {...restProps}
                 />
             )}
             {error && (
-                <p className="mt-1 text-xs text-red-500 font-bold font-sans">{error}</p>
+                <p className="mt-1.5 text-xs text-red-600 font-semibold font-sans flex items-center gap-1.5 input-field-error-msg" role="alert">
+                    <svg className="w-3.5 h-3.5 text-red-500 shrink-0" fill="currentColor" viewBox="0 0 20 20" aria-hidden="true">
+                        <path fillRule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7 4a1 1 0 11-2 0 1 1 0 012 0zm-1-9a1 1 0 00-1 1v4a1 1 0 102 0V6a1 1 0 00-1-1z" clipRule="evenodd" />
+                    </svg>
+                    <span>{error}</span>
+                </p>
             )}
         </div>
     );

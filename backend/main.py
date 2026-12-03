@@ -58,24 +58,23 @@ async def lifespan(app: FastAPI):
     cleanup_old_outputs(days=7)
     cleanup_temp_previews(all_files=True)
     
-    # 2.5 Jantri Scan Job Startup Recovery
+    # 2.5 Jantri Scan Job Startup Recovery (Lease & Heartbeat Safe)
     try:
+        from backend.services.jantri_scanner import (
+            reset_jantri_worker_shutdown,
+            recover_stale_jantri_jobs,
+            kick_worker_dispatcher,
+        )
+        reset_jantri_worker_shutdown()
         with database.SessionLocal() as recovery_db:
-            stuck_jobs = recovery_db.query(models.JantriScanJob).filter(
-                models.JantriScanJob.status.in_(["PROCESSING", "PENDING"])
-            ).all()
-            for j in stuck_jobs:
-                logger.warning(f"⚠️ Startup Recovery: Jantri scan job {j.job_id} was interrupted in state {j.status}. Setting to INTERRUPTED.")
-                j.status = "INTERRUPTED"
-                j.error_message = "સર્વર પુનઃપ્રારંભ થવાના કારણે સ્કેનિંગ અટકી ગયેલ છે. કૃપા કરીને પુનઃ સ્કેન કરો. (Job was interrupted by server restart)"
-            stuck_docs = recovery_db.query(models.JantriDocument).filter(
-                models.JantriDocument.scan_status == "SCANNING"
-            ).all()
-            for d in stuck_docs:
-                d.scan_status = "INTERRUPTED"
-            recovery_db.commit()
-            if stuck_jobs or stuck_docs:
-                logger.info(f"✅ Jantri startup recovery completed: {len(stuck_jobs)} jobs updated.")
+            rec_stats = recover_stale_jantri_jobs(recovery_db)
+            if rec_stats["recovered_jobs"] or rec_stats["recovered_docs"] or rec_stats["skipped_live_jobs"]:
+                logger.info(f"✅ Jantri startup recovery summary: {rec_stats}")
+            has_queued = recovery_db.query(models.JantriScanJob.id).filter(
+                models.JantriScanJob.status.in_(["QUEUED", "PENDING"])
+            ).first()
+            if has_queued:
+                kick_worker_dispatcher()
     except Exception as rec_err:
         logger.warning(f"⚠️ Jantri startup recovery warning: {rec_err}")
     
@@ -236,6 +235,15 @@ async def lifespan(app: FastAPI):
 
     # Shutdown logic
     logger.info("👋 Backend server shutting down gracefully...")
+    try:
+        from backend.services.jantri_scanner import (
+            signal_jantri_worker_shutdown,
+            wait_for_jantri_worker_idle,
+        )
+        signal_jantri_worker_shutdown()
+        wait_for_jantri_worker_idle(timeout=5.0)
+    except Exception as sd_err:
+        logger.warning(f"⚠️ Jantri worker graceful shutdown warning: {sd_err}")
     database.checkpoint_sqlite_wal()
     logger.info("-----------------------------")
 

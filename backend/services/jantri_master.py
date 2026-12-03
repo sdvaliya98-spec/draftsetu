@@ -159,8 +159,62 @@ def update_district_master(
 # 2. TALUKA MASTER
 # ---------------------------------------------------------------------------
 
+def _find_matching_taluka_in_district(
+    db: Session,
+    district_id: int,
+    *candidate_names: Optional[str],
+    exclude_id: Optional[int] = None,
+) -> Optional[models.JantriTaluka]:
+    """Finds an existing non-deleted Taluka in district_id matching name_gu, name_en, or aliases."""
+    targets = {re.sub(r"\s+", " ", (n or "").strip()).lower() for n in candidate_names if n and n.strip()}
+    if not targets:
+        return None
+    q = db.query(models.JantriTaluka).filter(
+        models.JantriTaluka.district_id == district_id,
+        models.JantriTaluka.is_deleted == False,
+    )
+    if exclude_id is not None:
+        q = q.filter(models.JantriTaluka.id != exclude_id)
+    for tal in q.all():
+        tokens = set()
+        if tal.name_gu:
+            tokens.add(re.sub(r"\s+", " ", tal.name_gu.strip()).lower())
+        if tal.name_en:
+            tokens.add(re.sub(r"\s+", " ", tal.name_en.strip()).lower())
+        for al in (tal.aliases or "").split(","):
+            if al.strip():
+                tokens.add(re.sub(r"\s+", " ", al.strip()).lower())
+        if targets & tokens:
+            return tal
+    return None
+
+
+def _append_taluka_alias_if_missing(tal: models.JantriTaluka, raw_name: Optional[str]) -> bool:
+    clean = _norm(raw_name)
+    if not clean:
+        return False
+    clean_low = re.sub(r"\s+", " ", clean).lower()
+    existing_tokens = {
+        re.sub(r"\s+", " ", x.strip()).lower()
+        for x in [tal.name_gu or "", tal.name_en or "", *(tal.aliases or "").split(",")]
+        if x and x.strip()
+    }
+    if clean_low in existing_tokens:
+        return False
+    existing_list = [a.strip() for a in (tal.aliases or "").split(",") if a.strip()]
+    tal.aliases = ", ".join(existing_list + [clean])
+    tal.updated_at = _now()
+    return True
+
+
 def list_talukas_master(
-    db: Session, district_id: Optional[int] = None, search: Optional[str] = None, include_inactive: bool = True, deleted_filter: str = "ACTIVE_ONLY"
+    db: Session,
+    district_id: Optional[int] = None,
+    search: Optional[str] = None,
+    include_inactive: bool = True,
+    deleted_filter: str = "ACTIVE_ONLY",
+    include_pdf_extracted: bool = False,
+    source_filter: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     q = _apply_deleted_filter(
         db.query(models.JantriTaluka, models.JantriDistrict).join(
@@ -184,21 +238,42 @@ def list_talukas_master(
 
     vil_counts = dict(
         db.query(models.JantriVillage.taluka_id, func.count(models.JantriVillage.id))
+        .filter(models.JantriVillage.is_deleted == False)
         .group_by(models.JantriVillage.taluka_id).all()
     )
     map_counts = dict(
         db.query(models.JantriVillageMapping.taluka_id, func.count(models.JantriVillageMapping.id))
         .group_by(models.JantriVillageMapping.taluka_id).all()
     )
+    manually_created_ids = {
+        row[0]
+        for row in db.query(models.JantriAuditLog.entity_id)
+        .filter(
+            models.JantriAuditLog.entity_type == "TALUKA",
+            models.JantriAuditLog.action == "MASTER_TALUKA_CREATE",
+            models.JantriAuditLog.entity_id.isnot(None),
+        )
+        .all()
+    }
 
-    return [
-        {
+    master_items: List[Dict[str, Any]] = []
+    for t, d in rows:
+        src_type = "MANUALLY_ADDED" if t.id in manually_created_ids else "EXISTING_MASTER"
+        src_label = "Manually Added" if src_type == "MANUALLY_ADDED" else "Existing Master"
+        item = {
             "id": t.id,
+            "row_key": f"master-{t.id}",
+            "record_type": "MASTER",
+            "source_type": src_type,
+            "source_label": src_label,
+            "mapping_status": "MASTER",
             "district_id": t.district_id,
             "district_name_gu": d.name_gu,
             "district_name_en": d.name_en or "",
+            "raw_district_name": d.name_gu,
             "name_gu": t.name_gu,
             "name_en": t.name_en or "",
+            "raw_taluka_name": None,
             "aliases": t.aliases or "",
             "is_active": bool(t.is_active if t.is_active is not None else True),
             "is_deleted": bool(getattr(t, "is_deleted", False)),
@@ -206,9 +281,162 @@ def list_talukas_master(
             "deleted_by": getattr(t, "deleted_by", None) or "",
             "village_count": vil_counts.get(t.id, 0),
             "mapping_count": map_counts.get(t.id, 0),
+            "unmapped_count": 0,
+            "staging_id": None,
+            "document_id": None,
+            "document_title": None,
+            "matched_master_id": t.id,
+            "matched_master_name": f"{t.name_gu} ({t.name_en or t.name_gu})",
         }
-        for t, d in rows
-    ]
+        master_items.append(item)
+
+    if not include_pdf_extracted:
+        return master_items
+
+    src_flt = (source_filter or "ALL").upper()
+    if src_flt in ("MANUALLY_ADDED", "EXISTING_MASTER"):
+        return [m for m in master_items if m["source_type"] == src_flt]
+
+    combined: List[Dict[str, Any]] = [] if src_flt in ("PDF_EXTRACTED", "PENDING_MAPPING") else list(master_items)
+    if deleted_filter == "DELETED_ONLY":
+        return combined
+
+    # Category A: PDF-Detected Taluka Records (never auto-assigned; raw names always preserved)
+    dist_lookup = {d.id: d for d in db.query(models.JantriDistrict).all()}
+    tal_lookup = {t.id: t for t in db.query(models.JantriTaluka).all()}
+    search_low = search.strip().lower() if search and search.strip() else None
+
+    st_rows = (
+        db.query(models.JantriMasterStaging, models.JantriDocument)
+        .join(models.JantriDocument, models.JantriMasterStaging.document_id == models.JantriDocument.id)
+        .filter(
+            models.JantriMasterStaging.entity_type == "TALUKA",
+            models.JantriMasterStaging.status != "REJECTED",
+        )
+        .order_by(models.JantriMasterStaging.id.desc())
+        .all()
+    )
+
+    seen_doc_raw_pairs = set()
+    pdf_entries: List[Tuple[int, str, Optional[models.JantriMasterStaging], models.JantriDocument]] = []
+    for st, doc in st_rows:
+        key = (st.document_id, (st.raw_name_gu or "").strip())
+        if key[1] and key not in seen_doc_raw_pairs:
+            seen_doc_raw_pairs.add(key)
+            pdf_entries.append((st.document_id, st.raw_name_gu.strip(), st, doc))
+
+    # Also include any PDF raw talukas present directly in JantriVillageMapping without a staging row
+    all_docs = {d.id: d for d in db.query(models.JantriDocument).all()}
+    raw_map_pairs = (
+        db.query(models.JantriVillageMapping.document_id, models.JantriVillageMapping.raw_taluka_name)
+        .filter(
+            models.JantriVillageMapping.raw_taluka_name.isnot(None),
+            models.JantriVillageMapping.raw_taluka_name != "",
+            models.JantriVillageMapping.raw_taluka_name != "અજ્ઞાત",
+        )
+        .distinct()
+        .all()
+    )
+    for m_doc_id, m_raw_t in raw_map_pairs:
+        clean_rt = (m_raw_t or "").strip()
+        if not clean_rt or (m_doc_id, clean_rt) in seen_doc_raw_pairs:
+            continue
+        doc_obj = all_docs.get(m_doc_id)
+        if not doc_obj:
+            continue
+        seen_doc_raw_pairs.add((m_doc_id, clean_rt))
+        pdf_entries.append((m_doc_id, clean_rt, None, doc_obj))
+
+    for p_doc_id, raw_t_name, st_obj, doc_obj in pdf_entries:
+        doc_maps = (
+            db.query(models.JantriVillageMapping)
+            .filter(
+                models.JantriVillageMapping.document_id == p_doc_id,
+                models.JantriVillageMapping.raw_taluka_name == raw_t_name,
+            )
+            .all()
+        )
+        sample_map = doc_maps[0] if doc_maps else None
+        eff_dist_id = (
+            (st_obj.suggested_parent_id if st_obj and st_obj.suggested_parent_id else None)
+            or (sample_map.district_id if sample_map and sample_map.district_id else None)
+            or doc_obj.district_id
+        )
+        if district_id and eff_dist_id != district_id:
+            continue
+
+        dist_obj = dist_lookup.get(eff_dist_id) if eff_dist_id else None
+        raw_d_name = (sample_map.raw_district_name if sample_map and sample_map.raw_district_name else None) or (dist_obj.name_gu if dist_obj else "અજ્ઞાત")
+
+        distinct_villages = {
+            (f"vid:{m.village_id}" if m.village_id else f"raw:{(m.raw_village_name or '').strip().lower()}")
+            for m in doc_maps
+            if m.village_id or (m.raw_village_name and m.raw_village_name != "અજ્ઞાત (Unidentified Page)")
+        }
+        map_cnt = len(doc_maps)
+        unmapped_cnt = sum(1 for m in doc_maps if m.taluka_id is None)
+
+        matched_mid = st_obj.matched_master_id if st_obj else None
+        if matched_mid is None and doc_maps and unmapped_cnt == 0:
+            t_ids = {m.taluka_id for m in doc_maps if m.taluka_id is not None}
+            if len(t_ids) == 1:
+                matched_mid = next(iter(t_ids))
+
+        matched_tal = tal_lookup.get(matched_mid) if matched_mid else None
+        if matched_tal and not getattr(matched_tal, "is_deleted", False):
+            m_status = "MAPPED"
+            matched_label = f"{matched_tal.name_gu} ({matched_tal.name_en or matched_tal.name_gu})"
+        else:
+            m_status = "PENDING_MAPPING"
+            matched_mid = None
+            matched_label = ""
+
+        if src_flt == "PENDING_MAPPING" and m_status != "PENDING_MAPPING":
+            continue
+
+        raw_en = (st_obj.raw_name_en if st_obj and st_obj.raw_name_en else None) or raw_t_name
+        if search_low:
+            haystack = " ".join([
+                raw_t_name,
+                raw_en,
+                matched_label,
+                dist_obj.name_gu if dist_obj else "",
+                (dist_obj.name_en or "") if dist_obj else "",
+                raw_d_name or "",
+            ]).lower()
+            if search_low not in haystack:
+                continue
+
+        combined.append({
+            "id": -(st_obj.id if st_obj else (p_doc_id * 100000 + abs(hash(raw_t_name)) % 99999)),
+            "row_key": f"pdf-{p_doc_id}-{st_obj.id if st_obj else raw_t_name}",
+            "record_type": "PDF_EXTRACTED",
+            "source_type": "PDF_EXTRACTED",
+            "source_label": "PDF Extracted",
+            "mapping_status": m_status,
+            "district_id": eff_dist_id,
+            "district_name_gu": dist_obj.name_gu if dist_obj else raw_d_name,
+            "district_name_en": (dist_obj.name_en or dist_obj.name_gu) if dist_obj else raw_d_name,
+            "raw_district_name": raw_d_name,
+            "name_gu": raw_t_name,
+            "name_en": raw_en,
+            "raw_taluka_name": raw_t_name,
+            "aliases": "",
+            "is_active": True,
+            "is_deleted": False,
+            "deleted_at": None,
+            "deleted_by": "",
+            "village_count": len(distinct_villages),
+            "mapping_count": map_cnt,
+            "unmapped_count": unmapped_cnt,
+            "staging_id": st_obj.id if st_obj else None,
+            "document_id": p_doc_id,
+            "document_title": doc_obj.title or doc_obj.file_name,
+            "matched_master_id": matched_mid,
+            "matched_master_name": matched_label,
+        })
+
+    return combined
 
 
 def create_taluka_master(
@@ -221,12 +449,12 @@ def create_taluka_master(
     if not ngu:
         raise ValueError("Gujarati Taluka name is required.")
 
-    dup = db.query(models.JantriTaluka).filter(
-        models.JantriTaluka.district_id == district_id,
-        func.lower(models.JantriTaluka.name_gu) == ngu.lower()
-    ).first()
+    alias_tokens = [a.strip() for a in (_norm(aliases) or "").split(",") if a.strip()]
+    dup = _find_matching_taluka_in_district(db, district_id, ngu, nen, *alias_tokens)
     if dup:
-        raise ValueError(f"Taluka '{ngu}' already exists in district {dist.name_en} (ID #{dup.id}).")
+        raise ValueError(
+            f"Taluka '{ngu}' matches existing Master Taluka '{dup.name_gu} ({dup.name_en})' in district {dist.name_en} (ID #{dup.id})."
+        )
 
     t = models.JantriTaluka(
         district_id=district_id, name_gu=ngu, name_en=nen or ngu,
@@ -241,7 +469,16 @@ def create_taluka_master(
         new_state=json.dumps({"id": t.id, "district_id": district_id, "name_gu": ngu, "name_en": t.name_en}, ensure_ascii=False),
     ))
     db.commit()
-    return {"id": t.id, "district_id": t.district_id, "name_gu": t.name_gu, "name_en": t.name_en, "aliases": t.aliases or "", "is_active": True}
+    return {
+        "id": t.id,
+        "district_id": t.district_id,
+        "name_gu": t.name_gu,
+        "name_en": t.name_en,
+        "aliases": t.aliases or "",
+        "is_active": True,
+        "source_type": "MANUALLY_ADDED",
+        "source_label": "Manually Added",
+    }
 
 
 def update_taluka_master(
@@ -284,6 +521,149 @@ def update_taluka_master(
     ))
     db.commit()
     return new_st
+
+
+def map_pdf_taluka_to_master(
+    db: Session,
+    admin_user: str,
+    admin_user_id: Optional[int] = None,
+    staging_id: Optional[int] = None,
+    document_id: Optional[int] = None,
+    raw_taluka_name: Optional[str] = None,
+    target_taluka_id: Optional[int] = None,
+    create_new_master: bool = False,
+    district_id: Optional[int] = None,
+    name_gu: Optional[str] = None,
+    name_en: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Explicitly maps a PDF-extracted raw Taluka to a canonical JantriTaluka master record.
+    - Preserves raw PDF names, page ranges, approval_status, and is_published strictly unchanged.
+    - Prevents duplicate JantriTaluka creation by reusing matching master/alias records in target district.
+    """
+    st_obj = None
+    if staging_id is not None:
+        st_obj = db.query(models.JantriMasterStaging).filter_by(id=staging_id, entity_type="TALUKA").first()
+        if not st_obj:
+            raise ValueError("PDF Taluka staging record not found.")
+
+    eff_doc_id = document_id or (st_obj.document_id if st_obj else None)
+    eff_raw_name = (raw_taluka_name or (st_obj.raw_name_gu if st_obj else "") or "").strip()
+    if not eff_raw_name:
+        raise ValueError("raw_taluka_name is required.")
+
+    if eff_doc_id and not st_obj:
+        st_obj = (
+            db.query(models.JantriMasterStaging)
+            .filter_by(document_id=eff_doc_id, entity_type="TALUKA", raw_name_gu=eff_raw_name)
+            .first()
+        )
+
+    doc_obj = db.query(models.JantriDocument).filter_by(id=eff_doc_id).first() if eff_doc_id else None
+    created_new = False
+
+    if target_taluka_id is not None:
+        target_tal = db.query(models.JantriTaluka).filter_by(id=target_taluka_id, is_deleted=False).first()
+        if not target_tal:
+            raise ValueError("Target Master Taluka not found or has been deleted.")
+    elif create_new_master:
+        eff_dist_id = district_id or (st_obj.suggested_parent_id if st_obj else None) or (doc_obj.district_id if doc_obj else None)
+        if not eff_dist_id:
+            raise ValueError("Parent district_id is required to create or link a Master Taluka.")
+        dist_obj = db.query(models.JantriDistrict).filter_by(id=eff_dist_id, is_deleted=False).first()
+        if not dist_obj:
+            raise ValueError("Parent district not found or deleted.")
+        ngu = _norm(name_gu) or eff_raw_name
+        nen = _norm(name_en) or (st_obj.raw_name_en if st_obj and st_obj.raw_name_en else ngu)
+        existing_tal = _find_matching_taluka_in_district(db, eff_dist_id, ngu, nen, eff_raw_name)
+        if existing_tal:
+            target_tal = existing_tal
+        else:
+            target_tal = models.JantriTaluka(
+                district_id=eff_dist_id,
+                name_gu=ngu,
+                name_en=nen,
+                aliases=eff_raw_name if eff_raw_name.lower() not in {ngu.lower(), nen.lower()} else None,
+                is_active=True,
+                is_deleted=False,
+                updated_at=_now(),
+            )
+            db.add(target_tal)
+            db.flush()
+            created_new = True
+    else:
+        raise ValueError("Please select a target Master Taluka or enable create_new_master.")
+
+    # Find matching unmapped JantriVillageMapping rows (preserve approval_status, is_published & raw_* intact)
+    map_q = db.query(models.JantriVillageMapping).filter(
+        models.JantriVillageMapping.raw_taluka_name == eff_raw_name,
+    )
+    if eff_doc_id:
+        map_q = map_q.filter(models.JantriVillageMapping.document_id == eff_doc_id)
+
+    all_matching_maps = map_q.all()
+    unmapped_rows = [m for m in all_matching_maps if m.taluka_id is None]
+
+    for m in unmapped_rows:
+        if m.district_id is not None and m.district_id != target_tal.district_id:
+            raise ValueError(
+                f"District mismatch on mapping #{m.id}: mapping district_id={m.district_id} "
+                f"conflicts with target Taluka district_id={target_tal.district_id}."
+            )
+
+    prev_ids = [m.id for m in unmapped_rows]
+    for m in unmapped_rows:
+        m.taluka_id = target_tal.id
+        if m.district_id is None:
+            m.district_id = target_tal.district_id
+        m.updated_at = _now()
+
+    _append_taluka_alias_if_missing(target_tal, eff_raw_name)
+
+    if st_obj:
+        same_exact = eff_raw_name.strip().lower() in {
+            (target_tal.name_gu or "").strip().lower(),
+            (target_tal.name_en or "").strip().lower(),
+        }
+        st_obj.matched_master_id = target_tal.id
+        st_obj.suggested_parent_id = target_tal.district_id
+        st_obj.status = "APPROVED"
+        st_obj.match_type = "EXACT" if same_exact else "ALIAS"
+        st_obj.reviewed_by = admin_user
+        st_obj.reviewed_at = _now()
+
+    db.add(models.JantriAuditLog(
+        document_id=eff_doc_id,
+        entity_type="TALUKA",
+        entity_id=target_tal.id,
+        action="MASTER_TALUKA_MAP_PDF",
+        performed_by=admin_user,
+        performed_by_id=admin_user_id,
+        performed_by_role="admin",
+        details=(
+            f"Mapped PDF raw taluka '{eff_raw_name}' -> Master Taluka #{target_tal.id} "
+            f"({target_tal.name_gu} / {target_tal.name_en}); linked {len(unmapped_rows)} unmapped rows"
+        ),
+        previous_state=json.dumps({"raw_taluka_name": eff_raw_name, "unmapped_mapping_ids": prev_ids}, ensure_ascii=False),
+        new_state=json.dumps({
+            "target_taluka_id": target_tal.id,
+            "target_district_id": target_tal.district_id,
+            "created_new_master": created_new,
+            "updated_mappings_count": len(unmapped_rows),
+        }, ensure_ascii=False),
+    ))
+    db.commit()
+    return {
+        "success": True,
+        "raw_taluka_name": eff_raw_name,
+        "target_taluka_id": target_tal.id,
+        "target_taluka_name_gu": target_tal.name_gu,
+        "target_taluka_name_en": target_tal.name_en,
+        "target_district_id": target_tal.district_id,
+        "created_new_master": created_new,
+        "updated_mappings_count": len(unmapped_rows),
+        "total_matching_mappings": len(all_matching_maps),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -503,21 +883,72 @@ def _resolve_or_create_target_village(db: Session, src_village: Optional[models.
     return nv.id
 
 
+def _query_bulk_remap_rows(
+    db: Session,
+    source_district_id: Optional[int],
+    source_taluka_id: Optional[int],
+    source_raw_district_name: Optional[str] = None,
+    source_raw_taluka_name: Optional[str] = None,
+    document_id: Optional[int] = None,
+    unresolved_only: bool = False,
+):
+    """Builds the ordered query for bulk remapping master or unresolved PDF-first rows."""
+    q = db.query(models.JantriVillageMapping)
+    if source_district_id is not None:
+        q = q.filter(models.JantriVillageMapping.district_id == source_district_id)
+    elif unresolved_only and source_taluka_id is None and not _norm(source_raw_district_name):
+        q = q.filter(models.JantriVillageMapping.district_id == None)
+
+    if source_taluka_id is not None:
+        q = q.filter(models.JantriVillageMapping.taluka_id == source_taluka_id)
+    elif unresolved_only:
+        q = q.filter(models.JantriVillageMapping.taluka_id == None)
+
+    if _norm(source_raw_district_name):
+        q = q.filter(func.lower(func.trim(models.JantriVillageMapping.raw_district_name)) == _norm(source_raw_district_name).lower())
+    if _norm(source_raw_taluka_name):
+        q = q.filter(func.lower(func.trim(models.JantriVillageMapping.raw_taluka_name)) == _norm(source_raw_taluka_name).lower())
+    if document_id is not None:
+        q = q.filter(models.JantriVillageMapping.document_id == document_id)
+
+    return q.order_by(models.JantriVillageMapping.document_id, models.JantriVillageMapping.pdf_start_page)
+
+
 def preview_bulk_remap(
     db: Session,
-    source_district_id: int,
-    source_taluka_id: int,
+    source_district_id: Optional[int],
+    source_taluka_id: Optional[int],
     target_district_id: int,
     target_taluka_id: Optional[int] = None,
     new_taluka_name_gu: Optional[str] = None,
     new_taluka_name_en: Optional[str] = None,
     exclude_mapping_ids: Optional[List[int]] = None,
+    source_raw_district_name: Optional[str] = None,
+    source_raw_taluka_name: Optional[str] = None,
+    document_id: Optional[int] = None,
+    unresolved_only: bool = False,
 ) -> Dict[str, Any]:
-    src_dist = db.query(models.JantriDistrict).filter_by(id=source_district_id).first()
-    src_tal = db.query(models.JantriTaluka).filter_by(id=source_taluka_id, district_id=source_district_id).first()
+    src_dist = None
+    src_tal = None
+    if source_district_id is not None:
+        src_dist = db.query(models.JantriDistrict).filter_by(id=source_district_id).first()
+        if not src_dist:
+            raise ValueError("Invalid source District selection.")
+    if source_taluka_id is not None:
+        tal_q = db.query(models.JantriTaluka).filter_by(id=source_taluka_id)
+        if source_district_id is not None:
+            tal_q = tal_q.filter_by(district_id=source_district_id)
+        src_tal = tal_q.first()
+        if not src_tal:
+            raise ValueError("Invalid source Taluka selection.")
+
+    has_raw_filter = bool(_norm(source_raw_district_name) or _norm(source_raw_taluka_name) or document_id is not None or unresolved_only)
+    if source_taluka_id is None and not has_raw_filter:
+        raise ValueError("Specify source Taluka ID or raw PDF source criteria (district/taluka/document).")
+
     tgt_dist = db.query(models.JantriDistrict).filter_by(id=target_district_id).first()
-    if not src_dist or not src_tal or not tgt_dist:
-        raise ValueError("Invalid source or target District/Taluka selection.")
+    if not tgt_dist:
+        raise ValueError("Invalid target District selection.")
 
     tgt_tal = None
     if target_taluka_id:
@@ -528,10 +959,15 @@ def preview_bulk_remap(
         raise ValueError("Select an existing target Taluka or provide a new Taluka name.")
 
     exclude_set = set(exclude_mapping_ids or [])
-    rows = db.query(models.JantriVillageMapping).filter(
-        models.JantriVillageMapping.district_id == source_district_id,
-        models.JantriVillageMapping.taluka_id == source_taluka_id,
-    ).order_by(models.JantriVillageMapping.document_id, models.JantriVillageMapping.pdf_start_page).all()
+    rows = _query_bulk_remap_rows(
+        db,
+        source_district_id=source_district_id,
+        source_taluka_id=source_taluka_id,
+        source_raw_district_name=source_raw_district_name,
+        source_raw_taluka_name=source_raw_taluka_name,
+        document_id=document_id,
+        unresolved_only=unresolved_only,
+    ).all()
 
     docs_summary: Dict[int, Dict[str, Any]] = {}
     items = []
@@ -582,7 +1018,12 @@ def preview_bulk_remap(
         })
 
     return {
-        "source": {"district_id": src_dist.id, "district_name": src_dist.name_en, "taluka_id": src_tal.id, "taluka_name": src_tal.name_en or src_tal.name_gu},
+        "source": {
+            "district_id": src_dist.id if src_dist else source_district_id,
+            "district_name": (src_dist.name_en or src_dist.name_gu) if src_dist else (_norm(source_raw_district_name) or "Unresolved"),
+            "taluka_id": src_tal.id if src_tal else source_taluka_id,
+            "taluka_name": (src_tal.name_en or src_tal.name_gu) if src_tal else (_norm(source_raw_taluka_name) or "Unresolved"),
+        },
         "target": {
             "district_id": tgt_dist.id,
             "district_name": tgt_dist.name_en,
@@ -601,18 +1042,26 @@ def preview_bulk_remap(
 
 def execute_bulk_remap(
     db: Session,
-    source_district_id: int,
-    source_taluka_id: int,
+    source_district_id: Optional[int],
+    source_taluka_id: Optional[int],
     target_district_id: int,
     target_taluka_id: Optional[int],
     new_taluka_name_gu: Optional[str],
     new_taluka_name_en: Optional[str],
     exclude_mapping_ids: Optional[List[int]],
     admin_user: str,
+    source_raw_district_name: Optional[str] = None,
+    source_raw_taluka_name: Optional[str] = None,
+    document_id: Optional[int] = None,
+    unresolved_only: bool = False,
 ) -> Dict[str, Any]:
     preview = preview_bulk_remap(
         db, source_district_id, source_taluka_id, target_district_id,
-        target_taluka_id, new_taluka_name_gu, new_taluka_name_en, exclude_mapping_ids
+        target_taluka_id, new_taluka_name_gu, new_taluka_name_en, exclude_mapping_ids,
+        source_raw_district_name=source_raw_district_name,
+        source_raw_taluka_name=source_raw_taluka_name,
+        document_id=document_id,
+        unresolved_only=unresolved_only,
     )
     if preview["total_to_remap"] == 0:
         raise ValueError("No eligible mappings to remap after exclusions.")
@@ -626,9 +1075,14 @@ def execute_bulk_remap(
             created = create_taluka_master(db, target_district_id, new_taluka_name_gu, new_taluka_name_en, None, admin_user)
             tgt_tal_id = created["id"]
 
-        mappings = db.query(models.JantriVillageMapping).filter(
-            models.JantriVillageMapping.district_id == source_district_id,
-            models.JantriVillageMapping.taluka_id == source_taluka_id,
+        mappings = _query_bulk_remap_rows(
+            db,
+            source_district_id=source_district_id,
+            source_taluka_id=source_taluka_id,
+            source_raw_district_name=source_raw_district_name,
+            source_raw_taluka_name=source_raw_taluka_name,
+            document_id=document_id,
+            unresolved_only=unresolved_only,
         ).all()
 
         remapped_count = 0
@@ -667,7 +1121,7 @@ def execute_bulk_remap(
                 entity_id=m.id,
                 action="BULK_REMAP",
                 performed_by=admin_user,
-                details=f"Bulk remapped from District #{source_district_id}/Taluka #{source_taluka_id} to District #{target_district_id}/Taluka #{tgt_tal_id}. Original PDF metadata preserved.",
+                details=f"Bulk remapped from {preview['source']['district_name']}/{preview['source']['taluka_name']} to District #{target_district_id}/Taluka #{tgt_tal_id}. Original PDF metadata preserved.",
                 previous_state=json.dumps(prev_state),
                 new_state=json.dumps(new_state),
             ))
@@ -742,11 +1196,14 @@ def rollback_remap_batch(db: Session, batch_id: str, admin_user: str) -> Dict[st
                 "taluka_id": m.taluka_id,
                 "village_id": m.village_id,
                 "admin_status": m.admin_status,
+                "detection_confidence": m.detection_confidence,
             }
             m.district_id = prev["district_id"]
             m.taluka_id = prev["taluka_id"]
             m.village_id = prev["village_id"]
             m.admin_status = prev.get("admin_status", "ACTIVE")
+            if prev.get("detection_confidence"):
+                m.detection_confidence = prev["detection_confidence"]
             m.updated_at = _now()
 
             db.add(models.JantriAuditLog(
@@ -1223,21 +1680,47 @@ def approve_staging_candidate(
     doc = db.query(models.JantriDocument).filter_by(id=st.document_id).first()
     created_new = False
 
-    if st.entity_type == "TALUKA":
+    if st.entity_type == "DISTRICT":
+        if eff_match:
+            dist_obj = db.query(models.JantriDistrict).filter_by(id=eff_match, is_deleted=False).first()
+            if not dist_obj:
+                raise ValueError("Matched district not found.")
+        else:
+            dist_obj = db.query(models.JantriDistrict).filter(
+                models.JantriDistrict.is_deleted == False,
+                (func.lower(models.JantriDistrict.name_gu) == ngu.lower()) |
+                (func.lower(models.JantriDistrict.name_en) == nen.lower())
+            ).first()
+            if not dist_obj:
+                dist_obj = models.JantriDistrict(
+                    name_gu=ngu, name_en=nen, is_active=True, is_deleted=False, updated_at=_now()
+                )
+                db.add(dist_obj)
+                db.flush()
+                created_new = True
+            eff_match = dist_obj.id
+
+        # Link unresolved district mappings in this document without touching raw_* or publish flags
+        db.query(models.JantriVillageMapping).filter(
+            models.JantriVillageMapping.document_id == st.document_id,
+            models.JantriVillageMapping.raw_district_name == st.raw_name_gu,
+            models.JantriVillageMapping.district_id == None,
+        ).update({"district_id": eff_match, "updated_at": _now()}, synchronize_session=False)
+
+    elif st.entity_type == "TALUKA":
         if eff_match:
             tal = db.query(models.JantriTaluka).filter_by(id=eff_match, is_deleted=False).first()
             if not tal:
                 raise ValueError("Matched taluka not found.")
-            if ngu.lower() != (tal.name_gu or "").lower():
-                existing_al = [a.strip() for a in (tal.aliases or "").split(",") if a.strip()]
-                if ngu not in existing_al:
-                    tal.aliases = ", ".join(existing_al + [ngu])
+            _append_taluka_alias_if_missing(tal, ngu)
         else:
             dist_id = eff_parent or (doc.district_id if doc else None)
             if not dist_id:
                 raise ValueError("Parent district_id is required to approve a new Taluka.")
-            tal = db.query(models.JantriTaluka).filter_by(district_id=dist_id, name_gu=ngu, is_deleted=False).first()
-            if not tal:
+            tal = _find_matching_taluka_in_district(db, dist_id, ngu, nen)
+            if tal:
+                _append_taluka_alias_if_missing(tal, ngu)
+            else:
                 tal = models.JantriTaluka(district_id=dist_id, name_gu=ngu, name_en=nen, is_active=True, is_deleted=False, updated_at=_now())
                 db.add(tal)
                 db.flush()

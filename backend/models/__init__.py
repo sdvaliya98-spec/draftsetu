@@ -284,6 +284,7 @@ class JantriDocument(Base):
     district = relationship("JantriDistrict")
     category = relationship("JantriCategory")
     mappings = relationship("JantriVillageMapping", back_populates="document", cascade="all, delete-orphan")
+    page_checkpoints = relationship("JantriScanPageCheckpoint", back_populates="document", cascade="all, delete-orphan")
 
 
 class JantriVillageMapping(Base):
@@ -291,7 +292,7 @@ class JantriVillageMapping(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     document_id = Column(Integer, ForeignKey("jantri_documents.id"), nullable=False, index=True)
-    district_id = Column(Integer, ForeignKey("jantri_districts.id"), nullable=False, index=True)
+    district_id = Column(Integer, ForeignKey("jantri_districts.id"), nullable=True, index=True)
     taluka_id = Column(Integer, ForeignKey("jantri_talukas.id"), nullable=True, index=True)
     village_id = Column(Integer, ForeignKey("jantri_villages.id"), nullable=True, index=True)
     local_body_id = Column(Integer, ForeignKey("jantri_local_bodies.id"), nullable=True, index=True)
@@ -363,16 +364,51 @@ class JantriScanJob(Base):
     id = Column(Integer, primary_key=True, index=True)
     job_id = Column(String, unique=True, index=True, nullable=False)
     document_id = Column(Integer, ForeignKey("jantri_documents.id"), nullable=False, index=True)
-    status = Column(String, default="PENDING", index=True)  # PENDING, PROCESSING, COMPLETED, FAILED
+    status = Column(String, default="PENDING", index=True)  # QUEUED, PENDING, PROCESSING, COMPLETED, PARTIAL, FAILED, INTERRUPTED
     total_pages = Column(Integer, default=0)
     current_page = Column(Integer, default=0)
+    last_checkpoint_page = Column(Integer, default=0)
+    resumed_from_page = Column(Integer, default=0)
+    max_pages = Column(Integer, nullable=True)
     detected_villages_count = Column(Integer, default=0)
     progress_percent = Column(Integer, default=0)
+    worker_id = Column(String, nullable=True, index=True)
+    heartbeat_at = Column(DateTime, nullable=True, index=True)
     error_message = Column(Text, nullable=True)
     started_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     completed_at = Column(DateTime, nullable=True)
 
     document = relationship("JantriDocument")
+
+
+class JantriWorkerLease(Base):
+    """Singleton database-backed global worker lease for cross-process scan coordination."""
+    __tablename__ = "jantri_worker_leases"
+
+    id = Column(Integer, primary_key=True)  # Always 1 for global single-active-scanner lease
+    owner_worker_id = Column(String, nullable=True, index=True)
+    owner_job_id = Column(String, nullable=True, index=True)
+    acquired_at = Column(DateTime, nullable=True)
+    heartbeat_at = Column(DateTime, nullable=True, index=True)
+    lease_expires_at = Column(DateTime, nullable=True, index=True)
+
+
+class JantriScanPageCheckpoint(Base):
+    """Durable per-page metadata checkpoint enabling crash-safe resume from last persisted page."""
+    __tablename__ = "jantri_scan_page_checkpoints"
+    __table_args__ = (
+        UniqueConstraint("document_id", "page_num", name="uq_jantri_scan_cp_doc_page"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    document_id = Column(Integer, ForeignKey("jantri_documents.id", ondelete="CASCADE"), nullable=False, index=True)
+    page_num = Column(Integer, nullable=False, index=True)
+    detection_method = Column(String, default="Native Text")
+    metadata_json = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+    document = relationship("JantriDocument", back_populates="page_checkpoints")
 
 
 class JantriDistrictAvailability(Base):
@@ -444,7 +480,7 @@ class JantriMasterStaging(Base):
     id = Column(Integer, primary_key=True, index=True)
     document_id = Column(Integer, ForeignKey("jantri_documents.id"), nullable=False, index=True)
     scan_job_id = Column(String, nullable=True, index=True)
-    entity_type = Column(String, nullable=False, index=True)  # TALUKA, VILLAGE, LOCAL_BODY, TP_SCHEME
+    entity_type = Column(String, nullable=False, index=True)  # DISTRICT, TALUKA, VILLAGE, LOCAL_BODY, TP_SCHEME
     raw_name_gu = Column(String, nullable=False, index=True)
     raw_name_en = Column(String, nullable=True)
     suggested_parent_id = Column(Integer, nullable=True)

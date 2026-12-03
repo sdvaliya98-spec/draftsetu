@@ -1,4 +1,4 @@
-from sqlalchemy import create_engine, text, inspect
+from sqlalchemy import create_engine, text, inspect, event
 from sqlalchemy.pool import NullPool
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
@@ -62,6 +62,15 @@ else:
             "timeout": 30
         }
     )
+
+    @event.listens_for(engine, "connect")
+    def _configure_sqlite_pragma(dbapi_connection, connection_record):
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute("PRAGMA busy_timeout=30000;")
+            cursor.execute("PRAGMA synchronous=NORMAL;")
+        finally:
+            cursor.close()
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
@@ -152,7 +161,7 @@ def ensure_schema_up_to_date(target_engine=None):
         if "document_submissions" in table_names:
             columns = [col["name"] for col in inspector.get_columns("document_submissions")]
             
-            is_postgres = "postgresql" in settings.DATABASE_URL
+            is_postgres = db_engine.dialect.name == "postgresql"
             ds_missing_cols = {
                 "final_pdf_path": "TEXT",
                 "final_docx_path": "TEXT",
@@ -245,7 +254,7 @@ def ensure_schema_up_to_date(target_engine=None):
         # Check users
         if "users" in table_names:
             columns = [col["name"] for col in inspector.get_columns("users")]
-            is_postgres = "postgresql" in settings.DATABASE_URL
+            is_postgres = db_engine.dialect.name == "postgresql"
             if "is_active" not in columns:
                 logger.info("🛠️ Adding missing column 'is_active' to users table...")
                 col_type = "BOOLEAN DEFAULT TRUE" if is_postgres else "BOOLEAN DEFAULT 1"
@@ -306,7 +315,7 @@ def ensure_schema_up_to_date(target_engine=None):
         if "payment_orders" not in table_names:
             logger.info("🛠️ Creating 'payment_orders' table...")
             with db_engine.begin() as conn:
-                is_postgres = "postgresql" in settings.DATABASE_URL
+                is_postgres = db_engine.dialect.name == "postgresql"
                 if is_postgres:
                     conn.execute(text("""
                         CREATE TABLE IF NOT EXISTS payment_orders (
@@ -401,13 +410,15 @@ def ensure_schema_up_to_date(target_engine=None):
 
         if "users" in table_names:
             user_cols = [col["name"] for col in inspector.get_columns("users")]
+            is_pg_dialect = db_engine.dialect.name == "postgresql"
+            bool_false_default = "FALSE" if is_pg_dialect else "0"
             with db_engine.begin() as conn:
                 if "role" not in user_cols:
                     conn.execute(text("ALTER TABLE users ADD COLUMN role VARCHAR NOT NULL DEFAULT 'user'"))
                 if "can_publish_jantri" not in user_cols:
-                    conn.execute(text("ALTER TABLE users ADD COLUMN can_publish_jantri BOOLEAN NOT NULL DEFAULT 0"))
+                    conn.execute(text(f"ALTER TABLE users ADD COLUMN can_publish_jantri BOOLEAN NOT NULL DEFAULT {bool_false_default}"))
                     # Grant role='admin' and can_publish_jantri=1 only to verified primary admin id=1 (never to automated test_* accounts)
-                    conn.execute(text("UPDATE users SET role='admin', can_publish_jantri=1 WHERE id = 1 AND is_admin = 1"))
+                    conn.execute(text("UPDATE users SET role='admin', can_publish_jantri=1 WHERE id = 1 AND is_admin = 1")) if not is_pg_dialect else conn.execute(text("UPDATE users SET role='admin', can_publish_jantri=TRUE WHERE id = 1 AND is_admin = TRUE"))
 
         if "jantri_audit_logs" in table_names:
             jal_cols = [col["name"] for col in inspector.get_columns("jantri_audit_logs")]
@@ -416,6 +427,111 @@ def ensure_schema_up_to_date(target_engine=None):
                     conn.execute(text("ALTER TABLE jantri_audit_logs ADD COLUMN performed_by_id INTEGER"))
                 if "performed_by_role" not in jal_cols:
                     conn.execute(text("ALTER TABLE jantri_audit_logs ADD COLUMN performed_by_role VARCHAR"))
+
+        is_pg_dialect = db_engine.dialect.name == "postgresql"
+        ts_col_type = "TIMESTAMP" if is_pg_dialect else "DATETIME"
+        pk_col_type = "SERIAL PRIMARY KEY" if is_pg_dialect else "INTEGER PRIMARY KEY AUTOINCREMENT"
+
+        if "jantri_scan_jobs" in table_names:
+            jsj_cols = [col["name"] for col in inspector.get_columns("jantri_scan_jobs")]
+            with db_engine.begin() as conn:
+                if "worker_id" not in jsj_cols:
+                    conn.execute(text("ALTER TABLE jantri_scan_jobs ADD COLUMN worker_id VARCHAR"))
+                if "heartbeat_at" not in jsj_cols:
+                    conn.execute(text(f"ALTER TABLE jantri_scan_jobs ADD COLUMN heartbeat_at {ts_col_type}"))
+                if "max_pages" not in jsj_cols:
+                    conn.execute(text("ALTER TABLE jantri_scan_jobs ADD COLUMN max_pages INTEGER"))
+                if "last_checkpoint_page" not in jsj_cols:
+                    conn.execute(text("ALTER TABLE jantri_scan_jobs ADD COLUMN last_checkpoint_page INTEGER DEFAULT 0"))
+                if "resumed_from_page" not in jsj_cols:
+                    conn.execute(text("ALTER TABLE jantri_scan_jobs ADD COLUMN resumed_from_page INTEGER DEFAULT 0"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_jantri_scan_jobs_worker_id ON jantri_scan_jobs(worker_id)"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_jantri_scan_jobs_heartbeat_at ON jantri_scan_jobs(heartbeat_at)"))
+
+        if "jantri_worker_leases" not in table_names:
+            with db_engine.begin() as conn:
+                conn.execute(text(f"""
+                    CREATE TABLE IF NOT EXISTS jantri_worker_leases (
+                        id INTEGER PRIMARY KEY,
+                        owner_worker_id VARCHAR,
+                        owner_job_id VARCHAR,
+                        acquired_at {ts_col_type},
+                        heartbeat_at {ts_col_type},
+                        lease_expires_at {ts_col_type}
+                    )
+                """))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_jantri_worker_leases_expires ON jantri_worker_leases(lease_expires_at)"))
+
+        if "jantri_scan_page_checkpoints" not in table_names:
+            with db_engine.begin() as conn:
+                conn.execute(text(f"""
+                    CREATE TABLE IF NOT EXISTS jantri_scan_page_checkpoints (
+                        id {pk_col_type},
+                        document_id INTEGER NOT NULL REFERENCES jantri_documents(id) ON DELETE CASCADE,
+                        page_num INTEGER NOT NULL,
+                        detection_method VARCHAR DEFAULT 'Native Text',
+                        metadata_json TEXT NOT NULL,
+                        created_at {ts_col_type} DEFAULT CURRENT_TIMESTAMP,
+                        updated_at {ts_col_type} DEFAULT CURRENT_TIMESTAMP,
+                        UNIQUE(document_id, page_num)
+                    )
+                """))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_jantri_scan_cp_doc ON jantri_scan_page_checkpoints(document_id)"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_jantri_scan_cp_page ON jantri_scan_page_checkpoints(page_num)"))
+
+        if "jantri_village_mappings" in table_names:
+            jvm_cols = {col["name"]: col for col in inspector.get_columns("jantri_village_mappings")}
+            dist_col = jvm_cols.get("district_id")
+            if dist_col and dist_col.get("nullable") is False:
+                is_sqlite_engine = "sqlite" in str(db_engine.url)
+                if not is_sqlite_engine:
+                    with db_engine.begin() as conn:
+                        conn.execute(text("ALTER TABLE jantri_village_mappings ALTER COLUMN district_id DROP NOT NULL"))
+                    logger.info("✅ Migrated jantri_village_mappings.district_id to nullable (PostgreSQL).")
+                else:
+                    import re
+                    with db_engine.connect() as read_conn:
+                        orig_sql = read_conn.execute(
+                            text("SELECT sql FROM sqlite_master WHERE type='table' AND name='jantri_village_mappings'")
+                        ).scalar()
+                        idx_rows = read_conn.execute(
+                            text("SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name='jantri_village_mappings' AND sql IS NOT NULL")
+                        ).fetchall()
+                    if orig_sql:
+                        new_sql = re.sub(
+                            r'(\bdistrict_id\b\s+\w+(?:\([^)]+\))?)\s+NOT\s+NULL',
+                            r'\1',
+                            orig_sql,
+                            flags=re.IGNORECASE,
+                        )
+                        tmp_sql = re.sub(
+                            r'(CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?)(["`\[]?jantri_village_mappings["`\]]?)',
+                            r'\1jantri_village_mappings__nullable_tmp',
+                            new_sql,
+                            count=1,
+                            flags=re.IGNORECASE,
+                        )
+                        if tmp_sql != orig_sql:
+                            with db_engine.connect() as conn:
+                                conn.exec_driver_sql("PRAGMA foreign_keys=OFF")
+                                conn.commit()
+                                try:
+                                    with conn.begin():
+                                        conn.execute(text("DROP TABLE IF EXISTS jantri_village_mappings__nullable_tmp"))
+                                        conn.execute(text(tmp_sql))
+                                        conn.execute(text("INSERT INTO jantri_village_mappings__nullable_tmp SELECT * FROM jantri_village_mappings"))
+                                        old_cnt = conn.execute(text("SELECT COUNT(*) FROM jantri_village_mappings")).scalar()
+                                        new_cnt = conn.execute(text("SELECT COUNT(*) FROM jantri_village_mappings__nullable_tmp")).scalar()
+                                        if old_cnt != new_cnt:
+                                            raise RuntimeError(f"Row count mismatch during nullable district migration: {old_cnt} vs {new_cnt}")
+                                        conn.execute(text("DROP TABLE jantri_village_mappings"))
+                                        conn.execute(text("ALTER TABLE jantri_village_mappings__nullable_tmp RENAME TO jantri_village_mappings"))
+                                        for (idx_sql,) in idx_rows:
+                                            conn.execute(text(idx_sql))
+                                    logger.info(f"✅ Migrated jantri_village_mappings.district_id to nullable (SQLite, preserved {new_cnt} rows).")
+                                finally:
+                                    conn.exec_driver_sql("PRAGMA foreign_keys=ON")
+                                    conn.commit()
 
         logger.info("✅ Schema check completed successfully.")
     except Exception as e:

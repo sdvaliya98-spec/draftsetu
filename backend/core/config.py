@@ -21,7 +21,23 @@ class Settings(BaseSettings):
     SECRET_KEY: str = os.getenv("SECRET_KEY", "DEVELOPMENT_SECRET_KEY_REPLACE_IN_PROD")
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 7  # 7 days
-    CORS_ORIGINS: list[str] = ["*"]
+    DEFAULT_CORS_ORIGINS: list[str] = [
+        "http://localhost:5500",
+        "http://127.0.0.1:5500",
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "http://localhost:8080",
+        "http://127.0.0.1:8080",
+        "http://localhost:8000",
+        "http://127.0.0.1:8000",
+        "https://draftsetu.com",
+        "https://www.draftsetu.com",
+        "https://thelegalsetu.com",
+        "https://www.thelegalsetu.com",
+    ]
+    CORS_ORIGINS: list[str] = DEFAULT_CORS_ORIGINS
     ENV: str = os.getenv("ENV", os.getenv("ENVIRONMENT", "development"))
     ENVIRONMENT: Optional[str] = os.getenv("ENVIRONMENT", os.getenv("ENV", "development"))
 

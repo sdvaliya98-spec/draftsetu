@@ -156,7 +156,8 @@ def test_03_first_100_pages_amreli_agri_scan(isolated_db):
     db = isolated_db()
     doc_after = db.query(models.JantriDocument).filter_by(id=doc_id).first()
     maps = db.query(models.JantriVillageMapping).filter_by(document_id=doc_id).all()
-    assert doc_after.scan_status == "COMPLETED"
+    assert doc_after.scan_status == "PARTIAL"
+    assert doc_after.scanned_pages == 100
     assert len(maps) == 28
     assert all(m.taluka_id is None for m in maps)
     assert all(m.village_id is None for m in maps)
@@ -230,8 +231,10 @@ def test_05_zero_mapping_reports_failed_with_diagnostics(isolated_db, tmp_path):
     assert all(m.approval_status == "Pending Review" and m.is_published is False for m in maps)
     assert all(bool(m.raw_taluka_name and m.raw_taluka_name.strip()) for m in maps)
     assert all(bool(m.raw_village_name and m.raw_village_name.strip()) for m in maps)
-    assert doc_after.scan_status == "COMPLETED"
-    assert job_after.status == "COMPLETED"
+    assert doc_after.scan_status == "PARTIAL"
+    assert job_after.status == "PARTIAL"
+    assert doc_after.scanned_pages == 20
+    assert job_after.progress_percent == 1
     assert job_after.error_message is None
     assert job_after.detected_villages_count == len(maps)
 
@@ -292,7 +295,8 @@ def test_06_nagarpalika_scanning_unchanged(isolated_db):
     db = isolated_db()
     doc_after = db.query(models.JantriDocument).filter_by(id=doc_id).first()
     maps = db.query(models.JantriVillageMapping).filter_by(document_id=doc_id).all()
-    assert doc_after.scan_status == "COMPLETED"
+    assert doc_after.scan_status == "PARTIAL"
+    assert doc_after.scanned_pages == 100
     assert len(maps) > 0
     assert all(m.area_type == "NAGARPALIKA" and m.category_id == 3 for m in maps)
     db.close()

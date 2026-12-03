@@ -4,7 +4,7 @@ from typing import Optional
 from datetime import timedelta, datetime, timezone
 import os
 from sqlalchemy.orm import Session
-from fastapi import HTTPException, Depends
+from fastapi import HTTPException, Depends, Request
 from fastapi.security import OAuth2PasswordBearer
 from backend import models, database
 from backend.core.config import settings
@@ -131,7 +131,13 @@ def invalidate_password_reset_jti(jti: str):
             if len(_USED_RESET_JTIS) > 5000:
                 _USED_RESET_JTIS.clear()
 
-def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(database.get_db)):
+def get_current_user(request: Request = None, token: str = Depends(oauth2_scheme), db: Session = Depends(database.get_db)):
+    if not token and request is not None:
+        auth_header = request.headers.get("Authorization") or request.headers.get("authorization")
+        if auth_header and auth_header.startswith("Bearer "):
+            token = auth_header.split(" ")[1]
+        if not token:
+            token = request.cookies.get("access_token") or request.cookies.get("authToken")
     if not token:
         raise HTTPException(status_code=401, detail="Not authenticated")
     try:

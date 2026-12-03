@@ -3192,22 +3192,39 @@ const AdminPanel = ({ onClose, currentUser, templates, dbTemplates, onEditTempla
 
     return (
         <div className="fixed inset-0 z-[100] flex flex-col bg-slate-900 animate-modal">
-            <div className="bg-white border-b border-slate-100 flex items-center flex-shrink-0 h-20 shadow-xl z-10 px-8">
-                <div className="flex items-center gap-4 border-r border-slate-100 pr-8 h-10 mr-8 shrink-0">
-                    <div className="w-10 h-10 bg-slate-900 rounded-xl flex items-center justify-center text-white shadow-lg">
-                        <ShieldIcon size={20} />
+            <div className="bg-white border-b border-slate-100 flex flex-col lg:flex-row lg:items-center flex-shrink-0 lg:h-20 shadow-xl z-10 px-3 sm:px-6 lg:px-8 py-2.5 lg:py-0 gap-2 lg:gap-0">
+                <div className="flex items-center justify-between lg:justify-start w-full lg:w-auto lg:border-r lg:border-slate-100 lg:pr-8 lg:mr-6 shrink-0">
+                    <div className="flex items-center gap-3">
+                        <div className="w-9 h-9 lg:w-10 lg:h-10 bg-slate-900 rounded-xl flex items-center justify-center text-white shadow-lg shrink-0">
+                            <ShieldIcon size={18} />
+                        </div>
+                        <span className="text-base sm:text-lg lg:text-xl font-black text-slate-800 tracking-tight whitespace-nowrap">DraftSetu Admin</span>
                     </div>
-                    <span className="text-xl font-black text-slate-800 tracking-tight">DraftSetu Admin</span>
+
+                    <div className="flex lg:hidden items-center gap-2 shrink-0">
+                        <button
+                            onClick={handleRefresh}
+                            className="flex items-center gap-1.5 text-[11px] font-black text-slate-600 hover:text-slate-800 bg-slate-100 hover:bg-slate-200 px-3 py-2 rounded-xl transition-all border border-slate-200 uppercase tracking-wider shrink-0"
+                        >
+                            <RefreshIcon size={13} /> Refresh
+                        </button>
+                        <button
+                            onClick={onClose}
+                            className="flex items-center gap-1.5 text-[11px] font-black text-rose-600 hover:text-white bg-rose-50 hover:bg-rose-600 border border-rose-200 hover:border-rose-600 px-3 py-2 rounded-xl transition-all uppercase tracking-wider shrink-0"
+                        >
+                            <LogOutIcon size={13} /> Exit
+                        </button>
+                    </div>
                 </div>
 
-                <div className="flex-1 min-w-0 mx-4 overflow-x-auto overflow-y-hidden whitespace-nowrap scrollbar-none flex items-center">
-                    <div className="flex items-center bg-slate-50 p-1.5 rounded-2xl border border-slate-100">
+                <div className="w-full lg:w-auto lg:flex-1 min-w-0 lg:mx-4 overflow-x-auto overflow-y-hidden whitespace-nowrap scrollbar-none flex items-center">
+                    <div className="flex items-center bg-slate-50 p-1 rounded-2xl border border-slate-100">
                         {TABS.map(t => (
                             <button
                                 key={t.id}
                                 onClick={() => setTab(t.id)}
-                                className={`px-6 py-2.5 rounded-xl text-xs font-black uppercase tracking-widest transition-all flex items-center gap-2 shrink-0
-                                    ${tab === t.id ? 'bg-white text-blue-600 shadow-lg scale-105' : 'text-slate-400 hover:text-slate-600 hover:bg-white/50'}`}
+                                className={`px-3.5 sm:px-5 lg:px-6 py-2 lg:py-2.5 rounded-xl text-[11px] lg:text-xs font-black uppercase tracking-wider lg:tracking-widest transition-all flex items-center gap-1.5 lg:gap-2 shrink-0
+                                    ${tab === t.id ? 'bg-white text-blue-600 shadow-md lg:shadow-lg' : 'text-slate-400 hover:text-slate-600 hover:bg-white/50'}`}
                             >
                                 {t.icon} {t.label}
                             </button>
@@ -3215,7 +3232,7 @@ const AdminPanel = ({ onClose, currentUser, templates, dbTemplates, onEditTempla
                     </div>
                 </div>
 
-                <div className="flex items-center gap-3 shrink-0 ml-4">
+                <div className="hidden lg:flex items-center gap-3 shrink-0 ml-4">
                     <button
                         onClick={handleRefresh}
                         className="flex items-center gap-2 text-xs font-black text-slate-600 hover:text-slate-800 bg-slate-100 hover:bg-slate-200 px-5 py-3 rounded-2xl transition-all border border-slate-200 uppercase tracking-widest shrink-0"

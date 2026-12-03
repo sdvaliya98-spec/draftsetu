@@ -10,12 +10,21 @@ export default function AdminJantriMasterTab({ apiBase = '', getAuthHeaders, onM
     const [distForm, setDistForm] = useState({ id: null, name_gu: '', name_en: '', code: '', is_active: true });
     const [isSavingDist, setIsSavingDist] = useState(false);
 
-    // Taluka Master State
+    // Taluka Master State (unified PDF Extracted + Manually Added + Existing Master)
     const [talukas, setTalukas] = useState([]);
     const [talFilterDistId, setTalFilterDistId] = useState('');
+    const [talSourceFilter, setTalSourceFilter] = useState('ALL');
     const [talSearch, setTalSearch] = useState('');
     const [talForm, setTalForm] = useState({ id: null, district_id: '', name_gu: '', name_en: '', aliases: '', is_active: true });
     const [isSavingTal, setIsSavingTal] = useState(false);
+    const [pdfMapTarget, setPdfMapTarget] = useState(null);
+    const [pdfMapDistrictId, setPdfMapDistrictId] = useState('');
+    const [pdfMapMasterTalukaId, setPdfMapMasterTalukaId] = useState('');
+    const [pdfMapOptions, setPdfMapOptions] = useState([]);
+    const [pdfMapCreateNew, setPdfMapCreateNew] = useState(false);
+    const [pdfMapNewGu, setPdfMapNewGu] = useState('');
+    const [pdfMapNewEn, setPdfMapNewEn] = useState('');
+    const [isMappingPdfTal, setIsMappingPdfTal] = useState(false);
 
     // Area Master State
     const [areas, setAreas] = useState([]);
@@ -35,6 +44,9 @@ export default function AdminJantriMasterTab({ apiBase = '', getAuthHeaders, onM
     // Bulk Remapping State
     const [srcDistId, setSrcDistId] = useState('');
     const [srcTalId, setSrcTalId] = useState('');
+    const [srcRawDistrictName, setSrcRawDistrictName] = useState('');
+    const [srcRawTalukaName, setSrcRawTalukaName] = useState('');
+    const [srcUnresolvedOnly, setSrcUnresolvedOnly] = useState(false);
     const [tgtDistId, setTgtDistId] = useState('');
     const [tgtTalId, setTgtTalId] = useState('');
     const [newTalGu, setNewTalGu] = useState('');
@@ -110,7 +122,7 @@ export default function AdminJantriMasterTab({ apiBase = '', getAuthHeaders, onM
     };
 
     const loadTalukas = async () => {
-        let url = `${apiBase}/api/admin/jantri/masters/talukas?deleted_filter=${deletedFilter}&search=${encodeURIComponent(talSearch)}`;
+        let url = `${apiBase}/api/admin/jantri/masters/talukas?deleted_filter=${deletedFilter}&include_pdf_extracted=true&source_filter=${talSourceFilter}&search=${encodeURIComponent(talSearch)}`;
         if (talFilterDistId) url += `&district_id=${talFilterDistId}`;
         const res = await fetch(url, { headers: getAuthHeaders(), credentials: 'include' });
         if (res.ok) setTalukas(await res.json());
@@ -180,7 +192,16 @@ export default function AdminJantriMasterTab({ apiBase = '', getAuthHeaders, onM
     };
 
     useEffect(() => { loadDistricts(); }, [distSearch]);
-    useEffect(() => { if (section === 'talukas') loadTalukas(); }, [section, talFilterDistId, talSearch]);
+    useEffect(() => { if (section === 'talukas') loadTalukas(); }, [section, talFilterDistId, talSourceFilter, talSearch, deletedFilter]);
+    useEffect(() => {
+        if (!pdfMapTarget) { setPdfMapOptions([]); return; }
+        let url = `${apiBase}/api/admin/jantri/masters/talukas?deleted_filter=ACTIVE_ONLY`;
+        if (pdfMapDistrictId) url += `&district_id=${pdfMapDistrictId}`;
+        fetch(url, { headers: getAuthHeaders(), credentials: 'include' })
+            .then(r => r.ok ? r.json() : [])
+            .then(data => setPdfMapOptions(Array.isArray(data) ? data : []))
+            .catch(() => setPdfMapOptions([]));
+    }, [pdfMapTarget, pdfMapDistrictId]);
     useEffect(() => { if (section === 'areas') loadAreas(); }, [section, areaFilterDistId, areaFilterTalId, areaFilterType, areaSearch]);
     useEffect(() => { if (section === 'bulk_remap') loadBatches(); }, [section]);
     useEffect(() => { if (section === 'availability') loadAvailabilityMatrix(); }, [section, availSearch, availCatFilter]);
@@ -267,6 +288,55 @@ export default function AdminJantriMasterTab({ apiBase = '', getAuthHeaders, onM
         }
     };
 
+    const openPdfMapModal = (pdfRow) => {
+        setPdfMapTarget(pdfRow);
+        setPdfMapDistrictId(pdfRow.district_id ? String(pdfRow.district_id) : '');
+        setPdfMapMasterTalukaId(pdfRow.matched_master_id ? String(pdfRow.matched_master_id) : '');
+        setPdfMapCreateNew(false);
+        setPdfMapNewGu(pdfRow.raw_taluka_name || pdfRow.name_gu || '');
+        setPdfMapNewEn(pdfRow.name_en || pdfRow.raw_taluka_name || '');
+    };
+
+    const handleConfirmPdfTalukaMap = async (e) => {
+        e.preventDefault();
+        if (!pdfMapTarget) return;
+        if (!pdfMapCreateNew && !pdfMapMasterTalukaId) {
+            notify('કૃપા કરીને વર્તમાન માસ્ટર તાલુકો પસંદ કરો અથવા નવો બનાવવાનો વિકલ્પ પસંદ કરો.', true);
+            return;
+        }
+        setIsMappingPdfTal(true);
+        try {
+            const payload = {
+                staging_id: pdfMapTarget.staging_id || null,
+                document_id: pdfMapTarget.document_id || null,
+                raw_taluka_name: pdfMapTarget.raw_taluka_name || pdfMapTarget.name_gu,
+                target_taluka_id: !pdfMapCreateNew ? parseInt(pdfMapMasterTalukaId, 10) : null,
+                create_new_master: Boolean(pdfMapCreateNew),
+                district_id: pdfMapDistrictId ? parseInt(pdfMapDistrictId, 10) : null,
+                name_gu: pdfMapCreateNew ? pdfMapNewGu : null,
+                name_en: pdfMapCreateNew ? pdfMapNewEn : null,
+            };
+            const res = await fetch(`${apiBase}/api/admin/jantri/masters/talukas/map-pdf`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+                credentials: 'include',
+                body: JSON.stringify(payload),
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.detail || 'PDF Taluka mapping failed');
+            notify(
+                `PDF તાલુકો '${data.raw_taluka_name}' સફળતાપૂર્વક માસ્ટર '${data.target_taluka_name_gu} (${data.target_taluka_name_en})' સાથે મેપ થયો (${data.updated_mappings_count} રેકોર્ડ અપડેટ).`
+            );
+            setPdfMapTarget(null);
+            await loadTalukas();
+            if (onMasterChanged) onMasterChanged();
+        } catch (err) {
+            notify(err.message, true);
+        } finally {
+            setIsMappingPdfTal(false);
+        }
+    };
+
     // Area CRUD
     const handleSaveArea = async (e) => {
         e.preventDefault();
@@ -297,8 +367,9 @@ export default function AdminJantriMasterTab({ apiBase = '', getAuthHeaders, onM
 
     // Bulk Remap Preview & Execute
     const handlePreviewRemap = async (customExcl = excludedIds) => {
-        if (!srcDistId || !srcTalId || !tgtDistId) {
-            notify('કૃપા કરીને સ્રોત જિલ્લો, સ્રોત તાલુકો અને લક્ષ્ય જિલ્લો પસંદ કરો.', true);
+        const hasSource = Boolean(srcTalId || srcRawTalukaName.trim() || srcRawDistrictName.trim() || srcUnresolvedOnly);
+        if (!tgtDistId || !hasSource) {
+            notify('કૃપા કરીને લક્ષ્ય જિલ્લો અને સ્રોત તાલુકો અથવા PDF જિલ્લો/તાલુકો ફિલ્ટર પસંદ કરો.', true);
             return;
         }
         setIsLoadingPreview(true);
@@ -308,8 +379,11 @@ export default function AdminJantriMasterTab({ apiBase = '', getAuthHeaders, onM
                 headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
                 credentials: 'include',
                 body: JSON.stringify({
-                    source_district_id: parseInt(srcDistId),
-                    source_taluka_id: parseInt(srcTalId),
+                    source_district_id: srcDistId ? parseInt(srcDistId) : null,
+                    source_taluka_id: srcTalId ? parseInt(srcTalId) : null,
+                    source_raw_district_name: srcRawDistrictName.trim() || null,
+                    source_raw_taluka_name: srcRawTalukaName.trim() || null,
+                    unresolved_only: srcUnresolvedOnly,
                     target_district_id: parseInt(tgtDistId),
                     target_taluka_id: tgtTalId ? parseInt(tgtTalId) : null,
                     new_taluka_name_gu: newTalGu || null,
@@ -338,8 +412,11 @@ export default function AdminJantriMasterTab({ apiBase = '', getAuthHeaders, onM
                 headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
                 credentials: 'include',
                 body: JSON.stringify({
-                    source_district_id: parseInt(srcDistId),
-                    source_taluka_id: parseInt(srcTalId),
+                    source_district_id: srcDistId ? parseInt(srcDistId) : null,
+                    source_taluka_id: srcTalId ? parseInt(srcTalId) : null,
+                    source_raw_district_name: srcRawDistrictName.trim() || null,
+                    source_raw_taluka_name: srcRawTalukaName.trim() || null,
+                    unresolved_only: srcUnresolvedOnly,
                     target_district_id: parseInt(tgtDistId),
                     target_taluka_id: tgtTalId ? parseInt(tgtTalId) : null,
                     new_taluka_name_gu: newTalGu || null,
@@ -827,6 +904,7 @@ export default function AdminJantriMasterTab({ apiBase = '', getAuthHeaders, onM
                             </select>
                             <select value={stagingEntityFilter} onChange={e => setStagingEntityFilter(e.target.value)} className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 text-xs font-bold">
                                 <option value="ALL">તમામ પ્રકાર</option>
+                                <option value="DISTRICT">District</option>
                                 <option value="TALUKA">Taluka</option>
                                 <option value="VILLAGE">Village / Area</option>
                                 <option value="LOCAL_BODY">Local Body</option>
@@ -914,58 +992,218 @@ export default function AdminJantriMasterTab({ apiBase = '', getAuthHeaders, onM
                 </div>
             )}
 
-            {/* 2. TALUKA MASTER */}
+            {/* 2. TALUKA MASTER (PDF Extracted + Manually Added + Existing Master) */}
             {section === 'talukas' && (
-                <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-                    <form onSubmit={handleSaveTaluka} className="bg-white p-5 rounded-[24px] border border-slate-200 space-y-3 h-fit">
-                        <h3 className="text-sm font-black text-slate-800">{talForm.id ? `તાલુકો સુધારો (#${talForm.id})` : 'નવો તાલુકો ઉમેરો'}</h3>
-                        <select value={talForm.district_id} onChange={e => setTalForm(p => ({ ...p, district_id: e.target.value }))} className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold" required>
-                            <option value="">-- જિલ્લો પસંદ કરો --</option>
-                            {districts.map(d => <option key={d.id} value={d.id}>{d.name_gu} ({d.name_en})</option>)}
-                        </select>
-                        <input type="text" placeholder="ગુજરાતી નામ (દા.ત. બરવાળા)" value={talForm.name_gu} onChange={e => setTalForm(p => ({ ...p, name_gu: e.target.value }))} className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold" required />
-                        <input type="text" placeholder="English Name (e.g. Barwala)" value={talForm.name_en} onChange={e => setTalForm(p => ({ ...p, name_en: e.target.value }))} className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold" />
-                        <input type="text" placeholder="જૂના નામો / Aliases (દા.ત. BARWALA)" value={talForm.aliases} onChange={e => setTalForm(p => ({ ...p, aliases: e.target.value }))} className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold" />
-                        <div className="flex gap-2">
-                            <button type="submit" disabled={isSavingTal} className="flex-1 bg-blue-900 text-white py-2 rounded-xl text-xs font-black cursor-pointer">{talForm.id ? 'અપડેટ કરો' : '+ ઉમેરો'}</button>
-                            {talForm.id && <button type="button" onClick={() => setTalForm({ id: null, district_id: '', name_gu: '', name_en: '', aliases: '', is_active: true })} className="px-3 bg-slate-200 text-slate-700 rounded-xl text-xs font-bold cursor-pointer">રદ</button>}
-                        </div>
-                    </form>
+                <div className="space-y-4">
+                    {/* Source summary strip */}
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="px-3 py-1.5 rounded-xl bg-slate-100 text-slate-800 font-black">
+                            કુલ તાલુકા રેકોર્ડ: {talukas.length}
+                        </span>
+                        <span className="px-3 py-1.5 rounded-xl bg-purple-100 text-purple-900 font-black">
+                            PDF Extracted: {talukas.filter(t => t.source_type === 'PDF_EXTRACTED').length}
+                        </span>
+                        <span className="px-3 py-1.5 rounded-xl bg-amber-100 text-amber-900 font-black">
+                            Pending Mapping: {talukas.filter(t => t.source_type === 'PDF_EXTRACTED' && t.mapping_status === 'PENDING_MAPPING').length}
+                        </span>
+                        <span className="px-3 py-1.5 rounded-xl bg-emerald-100 text-emerald-900 font-black">
+                            Manually Added: {talukas.filter(t => t.source_type === 'MANUALLY_ADDED').length}
+                        </span>
+                        <span className="px-3 py-1.5 rounded-xl bg-blue-50 text-blue-900 font-black">
+                            Existing Master: {talukas.filter(t => t.source_type === 'EXISTING_MASTER').length}
+                        </span>
+                    </div>
 
-                    <div className="lg:col-span-2 bg-white rounded-[24px] border border-slate-200 overflow-hidden">
-                        <div className="p-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
-                            <select value={talFilterDistId} onChange={e => setTalFilterDistId(e.target.value)} className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 text-xs font-bold">
-                                <option value="">-- તમામ જિલ્લા --</option>
+                    <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+                        <form onSubmit={handleSaveTaluka} className="bg-white p-5 rounded-[24px] border border-slate-200 space-y-3 h-fit">
+                            <h3 className="text-sm font-black text-slate-800">{talForm.id ? `તાલુકો સુધારો (#${talForm.id})` : 'નવો તાલુકો ઉમેરો (Manually Added)'}</h3>
+                            <select value={talForm.district_id} onChange={e => setTalForm(p => ({ ...p, district_id: e.target.value }))} className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold" required>
+                                <option value="">-- જિલ્લો પસંદ કરો --</option>
                                 {districts.map(d => <option key={d.id} value={d.id}>{d.name_gu} ({d.name_en})</option>)}
                             </select>
-                            <input type="text" value={talSearch} onChange={e => setTalSearch(e.target.value)} placeholder="તાલુકો અથવા Alias શોધો..." className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 text-xs font-bold w-56" />
-                        </div>
-                        <div className="overflow-x-auto max-h-[500px]">
-                            <table className="w-full text-left text-xs">
-                                <thead className="bg-slate-50 text-slate-600 font-bold sticky top-0">
-                                    <tr><th className="p-3">ID</th><th className="p-3">તાલુકો</th><th className="p-3">જિલ્લો</th><th className="p-3">ગામો / મેપિંગ્સ</th><th className="p-3 text-right">ક્રિયા</th></tr>
-                                </thead>
-                                <tbody className="divide-y divide-slate-100">
-                                    {talukas.map(t => (
-                                        <tr key={t.id} className="hover:bg-slate-50">
-                                            <td className="p-3 font-mono text-slate-400">#{t.id}</td>
-                                            <td className="p-3 font-bold">{t.name_gu} <span className="text-slate-400 font-normal">({t.name_en})</span>{t.aliases && <div className="text-[10px] text-amber-700">Aliases: {t.aliases}</div>}</td>
-                                            <td className="p-3 font-bold text-blue-900">{t.district_name_gu} ({t.district_name_en})</td>
-                                            <td className="p-3 font-bold">{t.village_count} ગામો • {t.mapping_count} મેપિંગ્સ</td>
-                                            <td className="p-3 text-right space-x-1 whitespace-nowrap">
-                                                <button type="button" onClick={() => setTalForm({ id: t.id, district_id: t.district_id.toString(), name_gu: t.name_gu, name_en: t.name_en, aliases: t.aliases, is_active: t.is_active })} className="px-2 py-1 bg-blue-50 text-blue-700 rounded-lg text-[11px] font-bold cursor-pointer">✏️</button>
-                                                {t.is_deleted ? (
-                                                    <button type="button" onClick={() => openRestoreModal('TALUKA', t)} className="px-2 py-1 bg-emerald-50 text-emerald-700 rounded-lg text-[10px] font-black cursor-pointer">♻️ Restore</button>
-                                                ) : (
-                                                    <button type="button" onClick={() => openSoftDeleteModal('TALUKA', t)} className="px-2 py-1 bg-rose-50 text-rose-700 rounded-lg text-[10px] font-bold cursor-pointer">🗑️</button>
-                                                )}
-                                            </td>
+                            <input type="text" placeholder="ગુજરાતી નામ (દા.ત. બરવાળા)" value={talForm.name_gu} onChange={e => setTalForm(p => ({ ...p, name_gu: e.target.value }))} className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold" required />
+                            <input type="text" placeholder="English Name (e.g. Barwala)" value={talForm.name_en} onChange={e => setTalForm(p => ({ ...p, name_en: e.target.value }))} className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold" />
+                            <input type="text" placeholder="જૂના નામો / Aliases (દા.ત. BARWALA)" value={talForm.aliases} onChange={e => setTalForm(p => ({ ...p, aliases: e.target.value }))} className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold" />
+                            <div className="flex gap-2">
+                                <button type="submit" disabled={isSavingTal} className="flex-1 bg-blue-900 text-white py-2 rounded-xl text-xs font-black cursor-pointer">{talForm.id ? 'અપડેટ કરો' : '+ ઉમેરો'}</button>
+                                {talForm.id && <button type="button" onClick={() => setTalForm({ id: null, district_id: '', name_gu: '', name_en: '', aliases: '', is_active: true })} className="px-3 bg-slate-200 text-slate-700 rounded-xl text-xs font-bold cursor-pointer">રદ</button>}
+                            </div>
+                        </form>
+
+                        <div className="lg:col-span-2 bg-white rounded-[24px] border border-slate-200 overflow-hidden">
+                            <div className="p-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <select aria-label="Taluka District Filter" value={talFilterDistId} onChange={e => setTalFilterDistId(e.target.value)} className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 text-xs font-bold">
+                                        <option value="">-- તમામ જિલ્લા --</option>
+                                        {districts.map(d => <option key={d.id} value={d.id}>{d.name_gu} ({d.name_en})</option>)}
+                                    </select>
+                                    <select aria-label="Taluka Source Filter" value={talSourceFilter} onChange={e => setTalSourceFilter(e.target.value)} className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 text-xs font-bold">
+                                        <option value="ALL">તમામ સ્રોત (PDF + Manual + Master)</option>
+                                        <option value="PDF_EXTRACTED">PDF Extracted (PDF માંથી મળેલ)</option>
+                                        <option value="PENDING_MAPPING">Pending Mapping (બાકી મેપિંગ)</option>
+                                        <option value="MANUALLY_ADDED">Manually Added (મેન્યુઅલ ઉમેરેલ)</option>
+                                        <option value="EXISTING_MASTER">Existing Master (મૂળ માસ્ટર)</option>
+                                    </select>
+                                </div>
+                                <input type="text" value={talSearch} onChange={e => setTalSearch(e.target.value)} placeholder="ગુજરાતી / English નામ શોધો..." className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 text-xs font-bold w-60" />
+                            </div>
+                            <div className="overflow-x-auto max-h-[540px]">
+                                <table className="w-full text-left text-xs">
+                                    <thead className="bg-slate-50 text-slate-600 font-bold sticky top-0 border-b border-slate-200">
+                                        <tr>
+                                            <th className="p-3">ID / સ્રોત</th>
+                                            <th className="p-3">તાલુકો (ગુજરાતી / English)</th>
+                                            <th className="p-3">જિલ્લો</th>
+                                            <th className="p-3">ગામો / મેપિંગ્સ</th>
+                                            <th className="p-3">સ્થિતિ</th>
+                                            <th className="p-3 text-right">ક્રિયા</th>
                                         </tr>
-                                    ))}
-                                </tbody>
-                            </table>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-100">
+                                        {talukas.length === 0 ? (
+                                            <tr><td colSpan={6} className="p-8 text-center text-slate-400 font-bold">પસંદ કરેલ ફિલ્ટર માટે કોઈ તાલુકા રેકોર્ડ મળ્યો નથી.</td></tr>
+                                        ) : talukas.map(t => {
+                                            const isPdf = t.source_type === 'PDF_EXTRACTED';
+                                            return (
+                                                <tr key={t.row_key || `tal-${t.id}`} className={`hover:bg-slate-50 ${isPdf && t.mapping_status === 'PENDING_MAPPING' ? 'bg-amber-50/40' : ''}`}>
+                                                    <td className="p-3 align-top space-y-1">
+                                                        <div className="font-mono text-[11px] text-slate-400">
+                                                            {isPdf ? (t.document_id ? `DOC #${t.document_id}` : 'PDF') : `#${t.id}`}
+                                                        </div>
+                                                        <span className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-black whitespace-nowrap ${
+                                                            t.source_type === 'PDF_EXTRACTED'
+                                                                ? 'bg-purple-100 text-purple-800'
+                                                                : t.source_type === 'MANUALLY_ADDED'
+                                                                    ? 'bg-emerald-100 text-emerald-800'
+                                                                    : 'bg-slate-100 text-slate-700'
+                                                        }`}>
+                                                            {t.source_label || 'Existing Master'}
+                                                        </span>
+                                                    </td>
+                                                    <td className="p-3 align-top">
+                                                        <div className="font-black text-slate-900">{t.name_gu}</div>
+                                                        <div className="text-[11px] text-slate-500 font-bold">{t.name_en || t.name_gu}</div>
+                                                        {isPdf && t.raw_taluka_name && (
+                                                            <div className="text-[10px] text-purple-700 font-bold mt-0.5">Raw PDF: {t.raw_taluka_name}</div>
+                                                        )}
+                                                        {t.aliases && <div className="text-[10px] text-amber-700 mt-0.5">Aliases: {t.aliases}</div>}
+                                                    </td>
+                                                    <td className="p-3 align-top font-bold text-blue-900">
+                                                        <div>{t.district_name_gu}</div>
+                                                        {t.district_name_en && t.district_name_en !== t.district_name_gu && (
+                                                            <div className="text-[10px] text-slate-400 font-normal">{t.district_name_en}</div>
+                                                        )}
+                                                    </td>
+                                                    <td className="p-3 align-top font-bold whitespace-nowrap">
+                                                        <div>{t.village_count} ગામો/વિસ્તારો</div>
+                                                        <div className="text-[11px] text-slate-500">{t.mapping_count} મેપિંગ્સ</div>
+                                                    </td>
+                                                    <td className="p-3 align-top">
+                                                        {isPdf ? (
+                                                            t.mapping_status === 'MAPPED' ? (
+                                                                <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-black bg-blue-100 text-blue-800">
+                                                                    ✓ Mapped → {t.matched_master_name}
+                                                                </span>
+                                                            ) : (
+                                                                <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-100 text-amber-800">
+                                                                    ⏳ Pending Mapping
+                                                                </span>
+                                                            )
+                                                        ) : (
+                                                            <span className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-black ${t.is_active ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
+                                                                {t.is_active ? 'સક્રિય Master' : 'નિષ્ક્રિય'}
+                                                            </span>
+                                                        )}
+                                                    </td>
+                                                    <td className="p-3 align-top text-right space-x-1 whitespace-nowrap">
+                                                        {isPdf ? (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => openPdfMapModal(t)}
+                                                                className="px-2.5 py-1 bg-purple-600 hover:bg-purple-700 text-white rounded-lg text-[11px] font-black cursor-pointer"
+                                                            >
+                                                                🔗 {t.mapping_status === 'MAPPED' ? 'મેપ સુધારો' : 'માસ્ટરમાં મેપ કરો'}
+                                                            </button>
+                                                        ) : (
+                                                            <>
+                                                                <button type="button" onClick={() => setTalForm({ id: t.id, district_id: t.district_id.toString(), name_gu: t.name_gu, name_en: t.name_en, aliases: t.aliases, is_active: t.is_active })} className="px-2 py-1 bg-blue-50 text-blue-700 rounded-lg text-[11px] font-bold cursor-pointer">✏️</button>
+                                                                {t.is_deleted ? (
+                                                                    <button type="button" onClick={() => openRestoreModal('TALUKA', t)} className="px-2 py-1 bg-emerald-50 text-emerald-700 rounded-lg text-[10px] font-black cursor-pointer">♻️ Restore</button>
+                                                                ) : (
+                                                                    <button type="button" onClick={() => openSoftDeleteModal('TALUKA', t)} className="px-2 py-1 bg-rose-50 text-rose-700 rounded-lg text-[10px] font-bold cursor-pointer">🗑️</button>
+                                                                )}
+                                                            </>
+                                                        )}
+                                                    </td>
+                                                </tr>
+                                            );
+                                        })}
+                                    </tbody>
+                                </table>
+                            </div>
                         </div>
                     </div>
+
+                    {/* Explicit PDF Taluka -> Master Taluka Mapping Modal */}
+                    {pdfMapTarget && (
+                        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+                            <form onSubmit={handleConfirmPdfTalukaMap} className="bg-white rounded-[24px] border border-slate-200 max-w-lg w-full p-6 space-y-4 shadow-2xl">
+                                <div className="flex items-start justify-between">
+                                    <div>
+                                        <span className="px-2.5 py-0.5 bg-purple-100 text-purple-800 rounded-full text-[10px] font-black">PDF Extracted → Master Taluka</span>
+                                        <h4 className="text-sm font-black text-slate-900 mt-1">PDF તાલુકાને વર્તમાન માસ્ટર તાલુકા સાથે મેપ કરો</h4>
+                                    </div>
+                                    <button type="button" onClick={() => setPdfMapTarget(null)} className="text-slate-400 hover:text-slate-700 text-sm font-black cursor-pointer">✕</button>
+                                </div>
+
+                                <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs space-y-1">
+                                    <div><span className="font-bold text-slate-500">Raw PDF Taluka (અપરિવર્તનીય):</span> <span className="font-black text-purple-900">{pdfMapTarget.raw_taluka_name || pdfMapTarget.name_gu}</span></div>
+                                    <div><span className="font-bold text-slate-500">PDF દસ્તાવેજ:</span> <span className="font-bold text-slate-700">{pdfMapTarget.document_title || `#${pdfMapTarget.document_id}`}</span> • <span>{pdfMapTarget.mapping_count} રેકોર્ડ ({pdfMapTarget.village_count} ગામો)</span></div>
+                                </div>
+
+                                <div className="space-y-2">
+                                    <label className="text-xs font-bold text-slate-700 block">જિલ્લો પસંદ કરો (Parent District)</label>
+                                    <select value={pdfMapDistrictId} onChange={e => { setPdfMapDistrictId(e.target.value); setPdfMapMasterTalukaId(''); }} className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold">
+                                        <option value="">-- તમામ જિલ્લા --</option>
+                                        {districts.map(d => <option key={d.id} value={d.id}>{d.name_gu} ({d.name_en})</option>)}
+                                    </select>
+                                </div>
+
+                                <div className="flex items-center gap-2 text-xs">
+                                    <input id="pdf-map-create-toggle" type="checkbox" checked={pdfMapCreateNew} onChange={e => setPdfMapCreateNew(e.target.checked)} />
+                                    <label htmlFor="pdf-map-create-toggle" className="font-bold text-slate-700 cursor-pointer">જો યાદીમાં ન હોય તો નવો માસ્ટર તાલુકો બનાવીને મેપ કરો (ડુપ્લિકેટ વિના)</label>
+                                </div>
+
+                                {!pdfMapCreateNew ? (
+                                    <div className="space-y-1">
+                                        <label className="text-xs font-bold text-slate-700 block">વર્તમાન માસ્ટર તાલુકો પસંદ કરો *</label>
+                                        <select value={pdfMapMasterTalukaId} onChange={e => setPdfMapMasterTalukaId(e.target.value)} className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold" required>
+                                            <option value="">-- માસ્ટર તાલુકો પસંદ કરો --</option>
+                                            {pdfMapOptions.map(opt => (
+                                                <option key={opt.id} value={opt.id}>{opt.name_gu} ({opt.name_en}) — {opt.district_name_gu}</option>
+                                            ))}
+                                        </select>
+                                    </div>
+                                ) : (
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                        <input type="text" value={pdfMapNewGu} onChange={e => setPdfMapNewGu(e.target.value)} placeholder="નવો ગુજરાતી તાલુકો" className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold" required />
+                                        <input type="text" value={pdfMapNewEn} onChange={e => setPdfMapNewEn(e.target.value)} placeholder="English Name" className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold" />
+                                    </div>
+                                )}
+
+                                <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-2.5 font-bold">
+                                    સુરક્ષા નોંધ: મેપિંગ કરવાથી મૂળ PDF તાલુકા નામ, પાના રેન્જ, મંજૂરી સ્થિતિ કે પ્રકાશન સ્થિતિ આપમેળે બદલાશે નહીં.
+                                </p>
+
+                                <div className="flex justify-end gap-2 pt-2">
+                                    <button type="button" onClick={() => setPdfMapTarget(null)} className="px-4 py-2 bg-slate-100 text-slate-700 rounded-xl text-xs font-bold cursor-pointer">રદ કરો</button>
+                                    <button type="submit" disabled={isMappingPdfTal} className="px-4 py-2 bg-purple-700 hover:bg-purple-800 text-white rounded-xl text-xs font-black cursor-pointer disabled:opacity-50">
+                                        {isMappingPdfTal ? 'મેપ થઈ રહ્યું છે...' : '✓ મેપિંગ કન્ફર્મ કરો'}
+                                    </button>
+                                </div>
+                            </form>
+                        </div>
+                    )}
                 </div>
             )}
 
@@ -1293,6 +1531,15 @@ export default function AdminJantriMasterTab({ apiBase = '', getAuthHeaders, onM
                                 <input type="text" placeholder="New Taluka English Name" value={newTalEn} onChange={e => setNewTalEn(e.target.value)} className="bg-white border border-blue-200 rounded-xl px-3 py-2 text-xs font-bold" />
                             </div>
                         )}
+
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 bg-slate-50 p-3 rounded-xl border border-slate-200 items-center">
+                            <input type="text" placeholder="વૈકલ્પિક PDF જિલ્લો નામ (દા.ત. RAJKOT)" value={srcRawDistrictName} onChange={e => { setSrcRawDistrictName(e.target.value); setRemapPreview(null); }} className="bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold" />
+                            <input type="text" placeholder="વૈકલ્પિક PDF તાલુકો નામ (દા.ત. WANKANER)" value={srcRawTalukaName} onChange={e => { setSrcRawTalukaName(e.target.value); setRemapPreview(null); }} className="bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold" />
+                            <label className="flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
+                                <input type="checkbox" checked={srcUnresolvedOnly} onChange={e => { setSrcUnresolvedOnly(e.target.checked); setRemapPreview(null); }} className="rounded" />
+                                <span>માત્ર અનમેપ્ડ / પેન્ડિંગ રેકોર્ડ્સ (Unresolved Only)</span>
+                            </label>
+                        </div>
 
                         <div className="flex justify-end">
                             <button type="button" onClick={() => handlePreviewRemap(excludedIds)} disabled={isLoadingPreview} className="px-5 py-2 bg-blue-900 text-white rounded-xl text-xs font-black cursor-pointer">

@@ -72,9 +72,24 @@ export const JantriCustomerView = ({ onNavigate }) => {
         setLocalBodyAreas([]);
         setLookupResult(null);
         setErrorMsg(null);
-        setSelectedCategoryCode(
-            selectedAreaType === 'CORPORATION' ? 'URBAN_RATES' : selectedAreaType === 'NAGARPALIKA' ? 'COMBINED' : 'AGRICULTURE'
-        );
+    };
+
+    const handleCategoryChange = (nextCategoryCode) => {
+        if (nextCategoryCode === selectedCategoryCode) return;
+        setSelectedCategoryCode(nextCategoryCode);
+        setSelectedDistrictId('');
+        setSelectedLocalBody('');
+        setSelectedTalukaId('');
+        setSelectedVillageId('');
+        setSelectedMappingId('');
+        setVillageSearch('');
+        setDistricts([]);
+        setLocalBodies([]);
+        setTalukas([]);
+        setVillages([]);
+        setLocalBodyAreas([]);
+        setLookupResult(null);
+        setErrorMsg(null);
     };
 
     const handleTalukaChange = (nextTalukaId) => {
@@ -97,20 +112,41 @@ export const JantriCustomerView = ({ onNavigate }) => {
         setErrorMsg(null);
     };
 
-    // 1. Fetch all districts with published document indicators
+    // 1. Fetch ONLY districts having published Jantri availability for the selected Area Type & Land Type
     useEffect(() => {
         let isMounted = true;
         const fetchInitial = async () => {
             try {
                 setIsLoadingDistricts(true);
+                const catParam = (selectedAreaType === 'RURAL' && selectedCategoryCode)
+                    ? `&category_code=${encodeURIComponent(selectedCategoryCode)}`
+                    : '';
                 const [distRes, catRes] = await Promise.all([
-                    fetch(`/api/jantri/districts?area_type=${selectedAreaType}&all=true`),
+                    fetch(`/api/jantri/districts?area_type=${selectedAreaType}${catParam}&published_only=true`),
                     fetch(`/api/jantri/categories?area_type=${selectedAreaType}`)
                 ]);
 
                 if (distRes.ok && isMounted) {
                     const distData = await distRes.json();
-                    setDistricts(Array.isArray(distData) ? distData : []);
+                    const validDistricts = (Array.isArray(distData) ? distData : []).filter(
+                        d => Boolean(d.has_published_data) && (d.published_villages_count || 0) > 0
+                    );
+                    setDistricts(validDistricts);
+                    if (
+                        selectedDistrictId &&
+                        !validDistricts.some(d => String(d.id) === String(selectedDistrictId))
+                    ) {
+                        setSelectedDistrictId('');
+                        setSelectedTalukaId('');
+                        setSelectedLocalBody('');
+                        setSelectedVillageId('');
+                        setSelectedMappingId('');
+                        setTalukas([]);
+                        setVillages([]);
+                        setLocalBodies([]);
+                        setLocalBodyAreas([]);
+                        setLookupResult(null);
+                    }
                 }
                 if (catRes.ok && isMounted) {
                     const catData = await catRes.json();
@@ -126,9 +162,9 @@ export const JantriCustomerView = ({ onNavigate }) => {
 
         fetchInitial();
         return () => { isMounted = false; };
-    }, [selectedAreaType]);
+    }, [selectedAreaType, selectedCategoryCode]);
 
-    // 2. When District or Area Type changes -> Fetch Talukas (RURAL) or Local Bodies (NAGARPALIKA / CORPORATION)
+    // 2. When District, Area Type, or Land Type changes -> Fetch Talukas (RURAL) or Local Bodies (NAGARPALIKA / CORPORATION)
     useEffect(() => {
         if (!selectedDistrictId) {
             setLocalBodies([]);
@@ -137,7 +173,7 @@ export const JantriCustomerView = ({ onNavigate }) => {
         }
 
         const currentDist = districts.find(d => String(d.id) === String(selectedDistrictId));
-        if (currentDist && !currentDist.has_published_data) {
+        if (!currentDist || !currentDist.has_published_data) {
             setLocalBodies([]);
             setTalukas([]);
             return;
@@ -164,7 +200,8 @@ export const JantriCustomerView = ({ onNavigate }) => {
             const fetchTalukas = async () => {
                 try {
                     setIsLoadingTalukas(true);
-                    const res = await fetch(`/api/jantri/talukas?district_id=${selectedDistrictId}&area_type=RURAL&published_only=true`);
+                    const catParam = selectedCategoryCode ? `&category_code=${encodeURIComponent(selectedCategoryCode)}` : '';
+                    const res = await fetch(`/api/jantri/talukas?district_id=${selectedDistrictId}&area_type=RURAL${catParam}&published_only=true`);
                     if (res.ok && isMounted) {
                         const data = await res.json();
                         setTalukas(Array.isArray(data) ? data : []);
@@ -179,9 +216,9 @@ export const JantriCustomerView = ({ onNavigate }) => {
         }
 
         return () => { isMounted = false; };
-    }, [selectedDistrictId, selectedAreaType]);
+    }, [selectedDistrictId, selectedAreaType, selectedCategoryCode, districts]);
 
-    // 3A. RURAL: When Taluka changes -> load published Villages (validating district_id -> taluka_id)
+    // 3A. RURAL: When Taluka or Land Type changes -> load published Villages
     useEffect(() => {
         if (selectedAreaType !== 'RURAL' || !selectedDistrictId || !selectedTalukaId) {
             setVillages([]);
@@ -192,8 +229,9 @@ export const JantriCustomerView = ({ onNavigate }) => {
         const fetchVillages = async () => {
             try {
                 setIsLoadingVillages(true);
+                const catParam = selectedCategoryCode ? `&category_code=${encodeURIComponent(selectedCategoryCode)}` : '';
                 const res = await fetch(
-                    `/api/jantri/villages?district_id=${selectedDistrictId}&taluka_id=${encodeURIComponent(selectedTalukaId)}&area_type=RURAL&all=false`
+                    `/api/jantri/villages?district_id=${selectedDistrictId}&taluka_id=${encodeURIComponent(selectedTalukaId)}&area_type=RURAL${catParam}&all=false`
                 );
                 if (res.ok && isMounted) {
                     const data = await res.json();
@@ -208,7 +246,7 @@ export const JantriCustomerView = ({ onNavigate }) => {
 
         fetchVillages();
         return () => { isMounted = false; };
-    }, [selectedDistrictId, selectedTalukaId, selectedAreaType]);
+    }, [selectedDistrictId, selectedTalukaId, selectedAreaType, selectedCategoryCode]);
 
     // 3B. NAGARPALIKA / CORPORATION: When Local Body changes -> load Area / Ward / TP Scheme
     useEffect(() => {
@@ -267,7 +305,7 @@ export const JantriCustomerView = ({ onNavigate }) => {
         fetch(catUrl)
             .then(r => r.ok ? r.json() : [])
             .then(data => { if (isMounted && Array.isArray(data)) setCategories(data); })
-            .catch(() => {});
+            .catch(() => { });
         return () => { isMounted = false; };
     }, [selectedDistrictId, selectedTalukaId, selectedVillageId, selectedAreaType]);
 
@@ -441,11 +479,10 @@ export const JantriCustomerView = ({ onNavigate }) => {
                                         type="button"
                                         data-testid={`area-type-${at.code}`}
                                         onClick={() => handleAreaTypeChange(at.code)}
-                                        className={`flex items-center gap-3 p-3.5 rounded-2xl border text-left transition-all cursor-pointer ${
-                                            isSelected
+                                        className={`flex items-center gap-3 p-3.5 rounded-2xl border text-left transition-all cursor-pointer ${isSelected
                                                 ? 'bg-blue-50/90 border-blue-600 ring-2 ring-blue-600/20 shadow-xs'
                                                 : 'bg-white border-slate-200 hover:border-slate-300'
-                                        }`}
+                                            }`}
                                     >
                                         <span className="text-2xl">{at.icon}</span>
                                         <div>
@@ -462,9 +499,65 @@ export const JantriCustomerView = ({ onNavigate }) => {
                         </div>
                     </div>
 
+                    {/* Step 1B: Land Type Selector (filters eligible Districts directly when RURAL) */}
+                    {selectedAreaType === 'RURAL' && (
+                        <div className="pt-2 border-t border-slate-100">
+                            <label className="text-xs font-bold text-slate-700 block mb-2.5">
+                                જમીનનો પ્રકાર / જંત્રી વર્ગીકરણ (Land Type):
+                            </label>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <button
+                                    type="button"
+                                    data-testid="land-type-AGRICULTURE"
+                                    onClick={() => handleCategoryChange('AGRICULTURE')}
+                                    className={`flex items-center justify-between gap-3 p-3.5 rounded-2xl border text-left transition-all cursor-pointer ${
+                                        selectedCategoryCode === 'AGRICULTURE'
+                                            ? 'bg-blue-50/90 border-blue-600 ring-2 ring-blue-600/20 shadow-xs'
+                                            : 'bg-white border-slate-200 hover:border-slate-300'
+                                    }`}
+                                >
+                                    <div className="flex items-center gap-3">
+                                        <span className="text-2xl">🌾</span>
+                                        <div>
+                                            <div className="text-xs sm:text-sm font-black text-blue-950">
+                                                ખેતીની જમીન (Agriculture Land)
+                                            </div>
+                                            <div className="text-[11px] text-slate-500">
+                                                ખેતીલાયક સર્વે નંબરો તથા બ્લોકના વાર્ષિક મૂલ્યાંકન દરો
+                                            </div>
+                                        </div>
+                                    </div>
+                                </button>
+
+                                <button
+                                    type="button"
+                                    data-testid="land-type-NON_AGRICULTURE"
+                                    onClick={() => handleCategoryChange('NON_AGRICULTURE')}
+                                    className={`flex items-center justify-between gap-3 p-3.5 rounded-2xl border text-left transition-all cursor-pointer ${
+                                        selectedCategoryCode === 'NON_AGRICULTURE'
+                                            ? 'bg-blue-50/90 border-blue-600 ring-2 ring-blue-600/20 shadow-xs'
+                                            : 'bg-white border-slate-200 hover:border-slate-300'
+                                    }`}
+                                >
+                                    <div className="flex items-center gap-3">
+                                        <span className="text-2xl">🏢</span>
+                                        <div>
+                                            <div className="text-xs sm:text-sm font-black text-blue-950">
+                                                બિનખેતીની જમીન (Non-Agriculture Land)
+                                            </div>
+                                            <div className="text-[11px] text-slate-500">
+                                                રહેણાંક, વાણિજ્યિક તથા ઔદ્યોગિક વિસ્તારના દરો
+                                            </div>
+                                        </div>
+                                    </div>
+                                </button>
+                            </div>
+                        </div>
+                    )}
+
                     {/* Step 2, 3, 4: Cascading Dropdowns */}
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-5 pt-2">
-                        {/* District Dropdown (ONLY Districts with uploaded, processed, approved, published & enabled Jantri PDFs) */}
+                        {/* District Dropdown (STRICTLY Districts with published & enabled mappings for selected Land Type) */}
                         <div className="space-y-1.5">
                             <label htmlFor="jantri-district-select" className="text-xs font-bold text-slate-700 flex items-center gap-1">
                                 <span>જિલ્લો પસંદ કરો (District)</span>
@@ -480,22 +573,20 @@ export const JantriCustomerView = ({ onNavigate }) => {
                                     className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm font-bold text-slate-800 focus:bg-white focus:border-blue-600 focus:ring-2 focus:ring-blue-100 transition cursor-pointer appearance-none"
                                 >
                                     <option value="">
-                                        {isLoadingDistricts ? 'જિલ્લા લોડ થઈ રહ્યા છે...' : '-- જિલ્લો પસંદ કરો (Select District) --'}
+                                        {isLoadingDistricts
+                                            ? 'જિલ્લા લોડ થઈ રહ્યા છે...'
+                                            : districts.length === 0
+                                                ? '-- હાલ કોઈ જિલ્લામાં પ્રકાશિત જંત્રી ઉપલબ્ધ નથી --'
+                                                : '-- જિલ્લો પસંદ કરો (Select District) --'}
                                     </option>
                                     {districts.map(d => (
                                         <option key={d.id} value={d.id}>
-                                            {d.name_gu} ({d.name_en}) {d.has_published_data ? '✓ ઉપલબ્ધ' : '— જંત્રી સેવા હાલમાં ઉપલબ્ધ નથી'}
+                                            {d.name_gu} ({d.name_en})
                                         </option>
                                     ))}
                                 </select>
                                 <span className="absolute right-3.5 top-3 pointer-events-none text-slate-400 text-xs">▼</span>
                             </div>
-                            {selectedDistrictId && selectedDistrict && !selectedDistrict.has_published_data && (
-                                <p className="text-[11px] font-bold text-amber-700 mt-1.5 flex items-center gap-1.5">
-                                    <span>⚠️</span>
-                                    <span>આ જિલ્લામાં જંત્રી સેવા હાલમાં ઉપલબ્ધ નથી.</span>
-                                </p>
-                            )}
                         </div>
 
                         {/* Taluka (RURAL) OR Nagarpalika / Corporation (URBAN) Dropdown */}
@@ -511,7 +602,7 @@ export const JantriCustomerView = ({ onNavigate }) => {
                                         data-testid="taluka-select"
                                         value={selectedTalukaId}
                                         onChange={(e) => handleTalukaChange(e.target.value)}
-                                        disabled={!selectedDistrictId || isLoadingTalukas || (selectedDistrict && !selectedDistrict.has_published_data)}
+                                        disabled={!selectedDistrictId || isLoadingTalukas}
                                         className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm font-bold text-slate-800 focus:bg-white focus:border-blue-600 focus:ring-2 focus:ring-blue-100 transition cursor-pointer appearance-none disabled:opacity-50 disabled:cursor-not-allowed"
                                     >
                                         <option value="">
@@ -519,13 +610,11 @@ export const JantriCustomerView = ({ onNavigate }) => {
                                                 ? 'તાલુકા લોડ થઈ રહ્યા છે...'
                                                 : (!selectedDistrictId
                                                     ? '-- પ્રથમ જિલ્લો પસંદ કરો --'
-                                                    : (selectedDistrict && !selectedDistrict.has_published_data
-                                                        ? '-- આ જિલ્લામાં જંત્રી સેવા ઉપલબ્ધ નથી --'
-                                                        : '-- તાલુકો પસંદ કરો (Select Taluka) --'))}
+                                                    : '-- તાલુકો પસંદ કરો (Select Taluka) --')}
                                         </option>
                                         {talukas.map(t => (
                                             <option key={t.id} value={t.id}>
-                                                {t.name_gu} ({t.name_en}) ✓ [ઉપલબ્ધ]
+                                                {t.name_gu} ({t.name_en})
                                             </option>
                                         ))}
                                     </select>
@@ -548,7 +637,7 @@ export const JantriCustomerView = ({ onNavigate }) => {
                                         data-testid="local-body-select"
                                         value={selectedLocalBody}
                                         onChange={(e) => handleLocalBodyChange(e.target.value)}
-                                        disabled={!selectedDistrictId || isLoadingLocalBodies || (selectedDistrict && !selectedDistrict.has_published_data)}
+                                        disabled={!selectedDistrictId || isLoadingLocalBodies}
                                         className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm font-bold text-slate-800 focus:bg-white focus:border-blue-600 focus:ring-2 focus:ring-blue-100 transition cursor-pointer appearance-none disabled:opacity-50 disabled:cursor-not-allowed"
                                     >
                                         <option value="">
@@ -556,13 +645,11 @@ export const JantriCustomerView = ({ onNavigate }) => {
                                                 ? 'લોડ થઈ રહ્યું છે...'
                                                 : (!selectedDistrictId
                                                     ? '-- પ્રથમ જિલ્લો પસંદ કરો --'
-                                                    : (selectedDistrict && !selectedDistrict.has_published_data
-                                                        ? '-- આ જિલ્લામાં જંત્રી સેવા ઉપલબ્ધ નથી --'
-                                                        : (selectedAreaType === 'CORPORATION' ? '-- સત્તામંડળ પસંદ કરો --' : '-- નગરપાલિકા પસંદ કરો --')))}
+                                                    : (selectedAreaType === 'CORPORATION' ? '-- સત્તામંડળ પસંદ કરો --' : '-- નગરપાલિકા પસંદ કરો --'))}
                                         </option>
                                         {localBodies.map(lb => (
                                             <option key={lb.local_body} value={lb.local_body}>
-                                                {lb.local_body} ✓ [ઉપલબ્ધ]
+                                                {lb.local_body}
                                             </option>
                                         ))}
                                     </select>
@@ -653,411 +740,327 @@ export const JantriCustomerView = ({ onNavigate }) => {
                         </div>
                     </div>
 
-                    {/* Step 5: Jantri Type / Category Selector (Adapts to Area Type) */}
+                    {/* Step 5: Urban Rate Category Selector (Nagarpalika / Corporation) */}
+                    {selectedAreaType !== 'RURAL' && (
                     <div className="pt-2 border-t border-slate-100">
                         <label className="text-xs font-bold text-slate-700 block mb-2.5">
                             જંત્રીનો પ્રકાર (Jantri Rate Category):
                         </label>
 
-                        {selectedAreaType === 'RURAL' && (() => {
-                            const agriInfo = categories.find(c => c.code === 'AGRICULTURE');
-                            const naInfo = categories.find(c => c.code === 'NON_AGRICULTURE');
-                            const agriDisabled = Boolean(selectedDistrictId && (!isDistrictAvailable || (agriInfo && !agriInfo.is_available)));
-                            const naDisabled = Boolean(selectedDistrictId && (!isDistrictAvailable || (naInfo && !naInfo.is_available)));
-                            return (
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                    <button
-                                        type="button"
-                                        disabled={agriDisabled}
-                                        onClick={() => setSelectedCategoryCode('AGRICULTURE')}
-                                        className={`flex items-center justify-between gap-3 p-3.5 rounded-2xl border text-left transition-all ${
-                                            agriDisabled
-                                                ? 'bg-slate-50 border-slate-200 opacity-65 cursor-not-allowed'
-                                                : selectedCategoryCode === 'AGRICULTURE'
-                                                    ? 'bg-blue-50/90 border-blue-600 ring-2 ring-blue-600/20 shadow-xs cursor-pointer'
-                                                    : 'bg-white border-slate-200 hover:border-slate-300 cursor-pointer'
-                                        }`}
-                                    >
-                                        <div className="flex items-center gap-3">
-                                            <span className="text-2xl">🌾</span>
-                                            <div>
-                                                <div className="text-xs sm:text-sm font-black text-blue-950">
-                                                    ખેતીની જમીન (Agriculture Land)
-                                                </div>
-                                                <div className="text-[11px] text-slate-500">
-                                                    ખેતીલાયક સર્વે નંબરો તથા બ્લોકના વાર્ષિક મૂલ્યાંકન દરો
-                                                </div>
-                                            </div>
-                                        </div>
-                                        {selectedDistrictId && agriInfo && (
-                                            <span className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-black ${isDistrictAvailable && agriInfo.is_available ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'}`}>
-                                                {isDistrictAvailable && agriInfo.is_available ? '✓ ઉપલબ્ધ' : 'હાલ ઉપલબ્ધ નથી'}
-                                            </span>
+                                        {selectedAreaType === 'NAGARPALIKA' && (() => {
+                                            const combInfo = categories.find(c => c.code === 'COMBINED');
+                                            const npNaInfo = categories.find(c => c.code === 'NON_AGRICULTURE');
+                                            const combDisabled = Boolean(selectedDistrictId && (!isDistrictAvailable || (combInfo && !combInfo.is_available)));
+                                            return (
+                                                <div className="grid grid-cols-1 gap-3">
+                                                    <button
+                                                        type="button"
+                                                        disabled={combDisabled}
+                                                        onClick={() => setSelectedCategoryCode('COMBINED')}
+                                                        className={`flex items-center justify-between gap-3 p-3.5 rounded-2xl border text-left transition-all ${combDisabled
+                                                                ? 'bg-slate-50 border-slate-200 opacity-65 cursor-not-allowed'
+                                                                : 'bg-blue-50/90 border-blue-600 ring-2 ring-blue-600/20 shadow-xs cursor-pointer'
+                                                            }`}
+                                                    >
+                                                        <div className="flex items-center gap-3">
+                                                            <span className="text-2xl">🏘️</span>
+                                                            <div>
+                                                                <div className="text-xs sm:text-sm font-black text-blue-950">
+                                                                    સંયુક્ત નગરપાલિકા જંત્રી (Combined Jantri)
+                                                                </div>
+                                                                <div className="text-[11px] text-slate-500">
+                                                                    એક જ સંયુક્ત દસ્તાવેજમાં નગરપાલિકાના ખેતી, બિનખેતી, રહેણાંક, વાણિજ્યિક તથા ઔદ્યોગિક દરોની કોલમ ઉપલબ્ધ છે
+                                                                </div>
+                                                            </div>
+                                                        </div>
+                                                        {selectedDistrictId && combInfo && (
+                                                                <span className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-black ${isDistrictAvailable && combInfo.is_available ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'}`}>
+                                                                    {isDistrictAvailable && combInfo.is_available ? '✓ ઉપલબ્ધ' : 'હાલ ઉપલબ્ધ નથી'}
+                                                                </span>
                                         )}
-                                    </button>
-
-                                    <button
-                                        type="button"
-                                        disabled={naDisabled}
-                                        onClick={() => setSelectedCategoryCode('NON_AGRICULTURE')}
-                                        className={`flex items-center justify-between gap-3 p-3.5 rounded-2xl border text-left transition-all ${
-                                            naDisabled
-                                                ? 'bg-slate-50 border-slate-200 opacity-65 cursor-not-allowed'
-                                                : selectedCategoryCode === 'NON_AGRICULTURE'
-                                                    ? 'bg-blue-50/90 border-blue-600 ring-2 ring-blue-600/20 shadow-xs cursor-pointer'
-                                                    : 'bg-white border-slate-200 hover:border-slate-300 cursor-pointer'
-                                        }`}
-                                    >
-                                        <div className="flex items-center gap-3">
-                                            <span className="text-2xl">🏢</span>
-                                            <div>
-                                                <div className="text-xs sm:text-sm font-black text-blue-950">
-                                                    બિનખેતીની જમીન (Non-Agriculture Land)
-                                                </div>
-                                                <div className="text-[11px] text-slate-500">
-                                                    રહેણાંક, વાણિજ્યિક તથા ઔદ્યોગિક વિસ્તારના દરો
-                                                </div>
-                                            </div>
-                                        </div>
-                                        {selectedDistrictId && naInfo && (
-                                            <span className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-black ${isDistrictAvailable && naInfo.is_available ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'}`}>
-                                                {isDistrictAvailable && naInfo.is_available ? '✓ ઉપલબ્ધ' : 'હાલ ઉપલબ્ધ નથી'}
-                                            </span>
-                                        )}
-                                    </button>
-                                </div>
-                            );
-                        })()}
-
-                        {selectedAreaType === 'NAGARPALIKA' && (() => {
-                            const combInfo = categories.find(c => c.code === 'COMBINED');
-                            const npNaInfo = categories.find(c => c.code === 'NON_AGRICULTURE');
-                            const combDisabled = Boolean(selectedDistrictId && (!isDistrictAvailable || (combInfo && !combInfo.is_available)));
-                            return (
-                                <div className="grid grid-cols-1 gap-3">
-                                    <button
-                                        type="button"
-                                        disabled={combDisabled}
-                                        onClick={() => setSelectedCategoryCode('COMBINED')}
-                                        className={`flex items-center justify-between gap-3 p-3.5 rounded-2xl border text-left transition-all ${
-                                            combDisabled
-                                                ? 'bg-slate-50 border-slate-200 opacity-65 cursor-not-allowed'
-                                                : 'bg-blue-50/90 border-blue-600 ring-2 ring-blue-600/20 shadow-xs cursor-pointer'
-                                        }`}
-                                    >
-                                        <div className="flex items-center gap-3">
-                                            <span className="text-2xl">🏘️</span>
-                                            <div>
-                                                <div className="text-xs sm:text-sm font-black text-blue-950">
-                                                    સંયુક્ત નગરપાલિકા જંત્રી (Combined Jantri)
-                                                </div>
-                                                <div className="text-[11px] text-slate-500">
-                                                    એક જ સંયુક્ત દસ્તાવેજમાં નગરપાલિકાના ખેતી, બિનખેતી, રહેણાંક, વાણિજ્યિક તથા ઔદ્યોગિક દરોની કોલમ ઉપલબ્ધ છે
-                                                </div>
-                                            </div>
-                                        </div>
-                                        {selectedDistrictId && combInfo && (
-                                            <span className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-black ${isDistrictAvailable && combInfo.is_available ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'}`}>
-                                                {isDistrictAvailable && combInfo.is_available ? '✓ ઉપલબ્ધ' : 'હાલ ઉપલબ્ધ નથી'}
-                                            </span>
-                                        )}
-                                    </button>
+                                                            </button>
                                     {npNaInfo && npNaInfo.is_available && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setSelectedCategoryCode('NON_AGRICULTURE')}
+                                                                className={`flex items-center justify-between gap-3 p-3.5 rounded-2xl border text-left transition-all cursor-pointer ${selectedCategoryCode === 'NON_AGRICULTURE'
+                                                                        ? 'bg-blue-50/90 border-blue-600 ring-2 ring-blue-600/20 shadow-xs'
+                                                                        : 'bg-white border-slate-200 hover:border-slate-300'
+                                                                    }`}
+                                                            >
+                                                                <div className="flex items-center gap-3">
+                                                                    <span className="text-2xl">🏢</span>
+                                                                    <div>
+                                                                        <div className="text-xs sm:text-sm font-black text-blue-950">
+                                                                            નગરપાલિકા બિનખેતી જંત્રી (Nagarpalika Non-Agriculture)
+                                                                        </div>
+                                                                        <div className="text-[11px] text-slate-500">
+                                                                            નગરપાલિકા વિસ્તાર માટે અલગ સત્તાવાર બિનખેતી જંત્રી દસ્તાવેજ
+                                                                        </div>
+                                                                    </div>
+                                                                </div>
+                                                                <span className="shrink-0 px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800">
+                                                                    ✓ ઉપલબ્ધ
+                                                                </span>
+                                                            </button>
+                                                        )}
+                                                </div>
+                                            );
+                                        })()}
+
+                                        {selectedAreaType === 'CORPORATION' && (() => {
+                                            const corpInfo = categories.find(c => c.code === 'URBAN_RATES');
+                                            const corpDisabled = Boolean(selectedDistrictId && (!isDistrictAvailable || (corpInfo && !corpInfo.is_available)));
+                                            return (
+                                                <div className="grid grid-cols-1 gap-3">
+                                                    <button
+                                                        type="button"
+                                                        disabled={corpDisabled}
+                                                        onClick={() => setSelectedCategoryCode('URBAN_RATES')}
+                                                        className={`flex items-center justify-between gap-3 p-3.5 rounded-2xl border text-left transition-all ${corpDisabled
+                                                                ? 'bg-slate-50 border-slate-200 opacity-65 cursor-not-allowed'
+                                                                : 'bg-blue-50/90 border-blue-600 ring-2 ring-blue-600/20 shadow-xs cursor-pointer'
+                                                            }`}
+                                                    >
+                                                        <div className="flex items-center gap-3">
+                                                            <span className="text-2xl">🏙️</span>
+                                                            <div>
+                                                                <div className="text-xs sm:text-sm font-black text-blue-950">
+                                                                    શહેરી વાર્ષિક મૂલ્યાંકન દર પત્રક (Urban Corporation Rates)
+                                                                </div>
+                                                                <div className="text-[11px] text-slate-500">
+                                                                    રહેણાંક, ઓફિસ, દુકાન/વાણિજ્યિક, ઔદ્યોગિક અને ખુલ્લા પ્લોટના ચોરસ મીટર દીઠ સત્તાવાર દરો
+                                                                </div>
+                                                            </div>
+                                                        </div>
+                                                        {selectedDistrictId && corpInfo && (
+                                                                <span className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-black ${isDistrictAvailable && corpInfo.is_available ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'}`}>
+                                                                    {isDistrictAvailable && corpInfo.is_available ? '✓ ઉપલબ્ધ' : 'હાલ ઉપલબ્ધ નથી'}
+                                                                </span>
+                                        )}
+                                                            </button>
+                                </div>
+                                            );
+                                        })()}
+                                </div>
+                    )}
+                </div>
+
+                    {/* 4. PDF Viewer and Results Section */}
+                    {isLookingUp && (
+                        <div className="bg-white rounded-[28px] border border-slate-200 p-12 text-center space-y-3 animate-pulse">
+                            <div className="w-10 h-10 border-4 border-blue-900 border-t-transparent rounded-full animate-spin mx-auto"></div>
+                            <p className="text-xs font-bold text-slate-600">જંત્રી દસ્તાવેજ લોડ થઈ રહ્યો છે...</p>
+                        </div>
+                    )}
+
+                    {errorMsg && (
+                        <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 text-xs font-bold text-rose-700 flex items-center gap-2">
+                            <span>⚠️</span>
+                            <span>{errorMsg}</span>
+                        </div>
+                    )}
+
+                    {lookupResult && lookupResult.found && (
+                        <div className="bg-white rounded-[28px] border border-slate-200 shadow-sm overflow-hidden space-y-4">
+                            {/* Result Metadata Banner */}
+                            <div className="bg-slate-900 text-white p-5 sm:p-6 flex flex-wrap gap-4 items-center justify-between">
+                                <div className="space-y-1">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        <span className="text-xs text-amber-300 font-bold uppercase tracking-wider flex items-center gap-1.5">
+                                            <span>✅</span>
+                                            <span>સત્તાવાર જંત્રી દસ્તાવેજ ઉપલબ્ધ</span>
+                                        </span>
+                                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${lookupResult.area_type === 'CORPORATION' ? 'bg-purple-900 text-purple-200 border border-purple-700' :
+                                                lookupResult.area_type === 'NAGARPALIKA' ? 'bg-amber-900 text-amber-200 border border-amber-700' :
+                                                    'bg-blue-900 text-blue-200 border border-blue-700'
+                                            }`}>
+                                            {lookupResult.area_type || 'RURAL'}
+                                        </span>
+                                        {lookupResult.local_body && (
+                                            <span className="bg-slate-800 text-slate-300 px-2 py-0.5 rounded-full text-[10px] font-bold border border-slate-700">
+                                                🏢 {lookupResult.local_body}
+                                            </span>
+                                        )}
+                                    </div>
+
+                                    <div className="text-base sm:text-lg font-black text-white">
+                                        {lookupResult.tp_scheme && (
+                                            <div className="text-amber-300 font-black text-sm mb-0.5">
+                                                🏛️ TP સ્કીમ: {lookupResult.tp_scheme}
+                                            </div>
+                                        )}
+                                        સ્થળ: {lookupResult.village_name_gu} • {lookupResult.area_type === 'RURAL' || !lookupResult.local_body ? `તાલુકો: ${lookupResult.taluka_name_gu}` : `સંસ્થા: ${lookupResult.local_body}`} • જિલ્લો: {lookupResult.district_name_gu}
+                                    </div>
+                                    <div className="text-xs text-slate-300">
+                                        પ્રકાર: {lookupResult.category_name_gu} • પાના: {lookupResult.pdf_start_page} થી {lookupResult.pdf_end_page} (કુલ {lookupResult.total_village_pages} પાના)
+                                        {lookupResult.printed_page_number && ` • છાપેલ પાના નં: ${lookupResult.printed_page_number}`}
+                                        {lookupResult.fp_number && ` • FP: ${lookupResult.fp_number}`}
+                                        {lookupResult.survey_numbers && ` • સર્વે નં.: ${lookupResult.survey_numbers}`}
+                                    </div>
+                                    {lookupResult.file_name && (
+                                        <div className="text-[11px] text-slate-400 font-mono">
+                                            📄 દસ્તાવેજ #{lookupResult.document_id}: {lookupResult.file_name} ({lookupResult.document_total_pages} પાના)
+                                        </div>
+                                    )}
+                                </div>
+
+                                {/* Viewer Controls */}
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <div className="flex items-center bg-slate-800 rounded-xl border border-slate-700 p-1">
                                         <button
                                             type="button"
-                                            onClick={() => setSelectedCategoryCode('NON_AGRICULTURE')}
-                                            className={`flex items-center justify-between gap-3 p-3.5 rounded-2xl border text-left transition-all cursor-pointer ${
-                                                selectedCategoryCode === 'NON_AGRICULTURE'
-                                                    ? 'bg-blue-50/90 border-blue-600 ring-2 ring-blue-600/20 shadow-xs'
-                                                    : 'bg-white border-slate-200 hover:border-slate-300'
-                                            }`}
+                                            onClick={handleZoomOut}
+                                            title="Zoom Out"
+                                            className="px-2.5 py-1 text-slate-300 hover:text-white text-xs font-bold transition"
                                         >
-                                            <div className="flex items-center gap-3">
-                                                <span className="text-2xl">🏢</span>
-                                                <div>
-                                                    <div className="text-xs sm:text-sm font-black text-blue-950">
-                                                        નગરપાલિકા બિનખેતી જંત્રી (Nagarpalika Non-Agriculture)
-                                                    </div>
-                                                    <div className="text-[11px] text-slate-500">
-                                                        નગરપાલિકા વિસ્તાર માટે અલગ સત્તાવાર બિનખેતી જંત્રી દસ્તાવેજ
-                                                    </div>
-                                                </div>
-                                            </div>
-                                            <span className="shrink-0 px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800">
-                                                ✓ ઉપલબ્ધ
-                                            </span>
+                                            -
                                         </button>
-                                    )}
-                                </div>
-                            );
-                        })()}
+                                        <span className="px-2 text-xs font-black text-amber-300 min-w-[45px] text-center">
+                                            {zoomLevel}%
+                                        </span>
+                                        <button
+                                            type="button"
+                                            onClick={handleZoomIn}
+                                            title="Zoom In"
+                                            className="px-2.5 py-1 text-slate-300 hover:text-white text-xs font-bold transition"
+                                        >
+                                            +
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={handleResetZoom}
+                                            title="Reset Zoom"
+                                            className="px-2 py-1 text-slate-400 hover:text-slate-200 text-[10px] font-bold border-l border-slate-700"
+                                        >
+                                            ૧૦૦%
+                                        </button>
+                                    </div>
 
-                        {selectedAreaType === 'CORPORATION' && (() => {
-                            const corpInfo = categories.find(c => c.code === 'URBAN_RATES');
-                            const corpDisabled = Boolean(selectedDistrictId && (!isDistrictAvailable || (corpInfo && !corpInfo.is_available)));
-                            return (
-                                <div className="grid grid-cols-1 gap-3">
+                                    <a
+                                        href={lookupResult.pdf_slice_url}
+                                        download={`Jantri_${lookupResult.village_name_gu}_${lookupResult.category_code}.pdf`}
+                                        className="flex items-center gap-1 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs px-3.5 py-2 rounded-xl transition shadow-xs"
+                                    >
+                                        <span>⬇️</span>
+                                        <span>ડાઉનલોડ PDF</span>
+                                    </a>
+
                                     <button
                                         type="button"
-                                        disabled={corpDisabled}
-                                        onClick={() => setSelectedCategoryCode('URBAN_RATES')}
-                                        className={`flex items-center justify-between gap-3 p-3.5 rounded-2xl border text-left transition-all ${
-                                            corpDisabled
-                                                ? 'bg-slate-50 border-slate-200 opacity-65 cursor-not-allowed'
-                                                : 'bg-blue-50/90 border-blue-600 ring-2 ring-blue-600/20 shadow-xs cursor-pointer'
-                                        }`}
+                                        onClick={handlePrint}
+                                        className="flex items-center gap-1 bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs px-3.5 py-2 rounded-xl border border-slate-700 transition"
                                     >
-                                        <div className="flex items-center gap-3">
-                                            <span className="text-2xl">🏙️</span>
-                                            <div>
-                                                <div className="text-xs sm:text-sm font-black text-blue-950">
-                                                    શહેરી વાર્ષિક મૂલ્યાંકન દર પત્રક (Urban Corporation Rates)
-                                                </div>
-                                                <div className="text-[11px] text-slate-500">
-                                                    રહેણાંક, ઓફિસ, દુકાન/વાણિજ્યિક, ઔદ્યોગિક અને ખુલ્લા પ્લોટના ચોરસ મીટર દીઠ સત્તાવાર દરો
-                                                </div>
-                                            </div>
-                                        </div>
-                                        {selectedDistrictId && corpInfo && (
-                                            <span className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-black ${isDistrictAvailable && corpInfo.is_available ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'}`}>
-                                                {isDistrictAvailable && corpInfo.is_available ? '✓ ઉપલબ્ધ' : 'હાલ ઉપલબ્ધ નથી'}
-                                            </span>
-                                        )}
+                                        <span>🖨️</span>
+                                        <span>પ્રિન્ટ</span>
                                     </button>
-                                </div>
-                            );
-                        })()}
-                    </div>
-                </div>
 
-                {/* 4. PDF Viewer and Results Section */}
-                {isLookingUp && (
-                    <div className="bg-white rounded-[28px] border border-slate-200 p-12 text-center space-y-3 animate-pulse">
-                        <div className="w-10 h-10 border-4 border-blue-900 border-t-transparent rounded-full animate-spin mx-auto"></div>
-                        <p className="text-xs font-bold text-slate-600">જંત્રી દસ્તાવેજ લોડ થઈ રહ્યો છે...</p>
-                    </div>
-                )}
-
-                {errorMsg && (
-                    <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 text-xs font-bold text-rose-700 flex items-center gap-2">
-                        <span>⚠️</span>
-                        <span>{errorMsg}</span>
-                    </div>
-                )}
-
-                {lookupResult && lookupResult.found && (
-                    <div className="bg-white rounded-[28px] border border-slate-200 shadow-sm overflow-hidden space-y-4">
-                        {/* Result Metadata Banner */}
-                        <div className="bg-slate-900 text-white p-5 sm:p-6 flex flex-wrap gap-4 items-center justify-between">
-                            <div className="space-y-1">
-                                <div className="flex flex-wrap items-center gap-2">
-                                    <span className="text-xs text-amber-300 font-bold uppercase tracking-wider flex items-center gap-1.5">
-                                        <span>✅</span>
-                                        <span>સત્તાવાર જંત્રી દસ્તાવેજ ઉપલબ્ધ</span>
-                                    </span>
-                                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
-                                        lookupResult.area_type === 'CORPORATION' ? 'bg-purple-900 text-purple-200 border border-purple-700' :
-                                        lookupResult.area_type === 'NAGARPALIKA' ? 'bg-amber-900 text-amber-200 border border-amber-700' :
-                                        'bg-blue-900 text-blue-200 border border-blue-700'
-                                    }`}>
-                                        {lookupResult.area_type || 'RURAL'}
-                                    </span>
-                                    {lookupResult.local_body && (
-                                        <span className="bg-slate-800 text-slate-300 px-2 py-0.5 rounded-full text-[10px] font-bold border border-slate-700">
-                                            🏢 {lookupResult.local_body}
-                                        </span>
-                                    )}
+                                    <a
+                                        href={lookupResult.pdf_slice_url}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="flex items-center gap-1 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white font-bold text-xs px-2.5 py-2 rounded-xl border border-slate-700 transition"
+                                        title="Open in new window"
+                                    >
+                                        <span>↗️</span>
+                                    </a>
                                 </div>
-
-                                <div className="text-base sm:text-lg font-black text-white">
-                                    {lookupResult.tp_scheme && (
-                                        <div className="text-amber-300 font-black text-sm mb-0.5">
-                                            🏛️ TP સ્કીમ: {lookupResult.tp_scheme}
-                                        </div>
-                                    )}
-                                    સ્થળ: {lookupResult.village_name_gu} • {lookupResult.area_type === 'RURAL' || !lookupResult.local_body ? `તાલુકો: ${lookupResult.taluka_name_gu}` : `સંસ્થા: ${lookupResult.local_body}`} • જિલ્લો: {lookupResult.district_name_gu}
-                                </div>
-                                <div className="text-xs text-slate-300">
-                                    પ્રકાર: {lookupResult.category_name_gu} • પાના: {lookupResult.pdf_start_page} થી {lookupResult.pdf_end_page} (કુલ {lookupResult.total_village_pages} પાના)
-                                    {lookupResult.printed_page_number && ` • છાપેલ પાના નં: ${lookupResult.printed_page_number}`}
-                                    {lookupResult.fp_number && ` • FP: ${lookupResult.fp_number}`}
-                                    {lookupResult.survey_numbers && ` • સર્વે નં.: ${lookupResult.survey_numbers}`}
-                                </div>
-                                {lookupResult.file_name && (
-                                    <div className="text-[11px] text-slate-400 font-mono">
-                                        📄 દસ્તાવેજ #{lookupResult.document_id}: {lookupResult.file_name} ({lookupResult.document_total_pages} પાના)
-                                    </div>
-                                )}
                             </div>
 
-                            {/* Viewer Controls */}
-                            <div className="flex flex-wrap items-center gap-2">
-                                <div className="flex items-center bg-slate-800 rounded-xl border border-slate-700 p-1">
-                                    <button
-                                        type="button"
-                                        onClick={handleZoomOut}
-                                        title="Zoom Out"
-                                        className="px-2.5 py-1 text-slate-300 hover:text-white text-xs font-bold transition"
-                                    >
-                                        -
-                                    </button>
-                                    <span className="px-2 text-xs font-black text-amber-300 min-w-[45px] text-center">
-                                        {zoomLevel}%
-                                    </span>
-                                    <button
-                                        type="button"
-                                        onClick={handleZoomIn}
-                                        title="Zoom In"
-                                        className="px-2.5 py-1 text-slate-300 hover:text-white text-xs font-bold transition"
-                                    >
-                                        +
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={handleResetZoom}
-                                        title="Reset Zoom"
-                                        className="px-2 py-1 text-slate-400 hover:text-slate-200 text-[10px] font-bold border-l border-slate-700"
-                                    >
-                                        ૧૦૦%
-                                    </button>
+                            {/* Interactive Rates Breakdown Card if rate_details exists */}
+                            {lookupResult.rate_details && Object.keys(lookupResult.rate_details).length > 0 && (
+                                <div className="mx-4 sm:mx-6 p-4 bg-amber-50/70 border border-amber-200 rounded-2xl space-y-2">
+                                    <div className="flex items-center justify-between">
+                                        <h4 className="text-xs font-black text-amber-950 flex items-center gap-1.5">
+                                            <span>📊</span>
+                                            <span>વાર્ષિક મૂલ્યાંકન સત્તાવાર દર પત્રક (Official Rate Details per Sq. Meter)</span>
+                                        </h4>
+                                        <span className="text-[10px] font-bold text-amber-800 bg-amber-100 px-2 py-0.5 rounded-full">
+                                            ચોરસ મીટર દીઠ ભાવ (₹/Sq.m)
+                                        </span>
+                                    </div>
+                                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 pt-1">
+                                        {Object.entries(lookupResult.rate_details).map(([rateKey, rateVal]) => (
+                                            <div key={rateKey} className="bg-white p-2.5 rounded-xl border border-amber-100 shadow-2xs">
+                                                <div className="text-[10px] font-bold text-slate-500 uppercase tracking-tight">
+                                                    {rateKey === 'residential' ? '🏠 રહેણાંક' :
+                                                        rateKey === 'office' ? '🏢 ઓફિસ' :
+                                                            rateKey === 'commercial' ? '🏪 દુકાન/વાણિજ્યિક' :
+                                                                rateKey === 'industrial' ? '🏭 ઔદ્યોગિક' :
+                                                                    rateKey === 'open_plot' ? '🟩 ખુલ્લો પ્લોટ' : rateKey}
+                                                </div>
+                                                <div className="text-base font-black text-slate-900 mt-0.5">
+                                                    ₹{rateVal.toLocaleString('en-IN')}
+                                                </div>
+                                                <div className="text-[9px] text-slate-400">દર પ્રતિ ચો.મી.</div>
+                                            </div>
+                                        ))}
+                                    </div>
                                 </div>
+                            )}
 
-                                <a
-                                    href={lookupResult.pdf_slice_url}
-                                    download={`Jantri_${lookupResult.village_name_gu}_${lookupResult.category_code}.pdf`}
-                                    className="flex items-center gap-1 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs px-3.5 py-2 rounded-xl transition shadow-xs"
+                            {/* Embedded PDF Viewer Iframe */}
+                            <div className="p-4 sm:p-6 bg-slate-100 flex justify-center">
+                                <div
+                                    className="w-full bg-white rounded-2xl shadow-md border border-slate-200 overflow-hidden transition-all duration-200"
+                                    style={{ transform: zoomLevel !== 100 ? `scale(${zoomLevel / 100})` : 'none', transformOrigin: 'top center' }}
                                 >
-                                    <span>⬇️</span>
-                                    <span>ડાઉનલોડ PDF</span>
-                                </a>
+                                    <iframe
+                                        ref={iframeRef}
+                                        src={`${lookupResult.pdf_slice_url}#toolbar=0&navpanes=0`}
+                                        title={`Jantri ${lookupResult.village_name_gu}`}
+                                        className="w-full h-[650px] sm:h-[800px] border-0"
+                                    />
+                                </div>
+                            </div>
+                        </div>
+                    )}
 
-                                <button
-                                    type="button"
-                                    onClick={handlePrint}
-                                    className="flex items-center gap-1 bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs px-3.5 py-2 rounded-xl border border-slate-700 transition"
-                                >
-                                    <span>🖨️</span>
-                                    <span>પ્રિન્ટ</span>
-                                </button>
-
+                    {lookupResult && !lookupResult.found && (
+                        <div className="bg-white rounded-[28px] border border-slate-200 p-8 sm:p-12 text-center space-y-4 shadow-xs">
+                            <div className="text-4xl">📄</div>
+                            <h3 className="text-base sm:text-lg font-black text-slate-800">
+                                આ ગામ / વિસ્તાર માટે જંત્રી પીડીએફ હાલ ઉપલબ્ધ નથી
+                            </h3>
+                            <p className="text-xs sm:text-sm text-slate-500 max-w-md mx-auto leading-relaxed">
+                                પસંદ કરેલ ગામ માટે જંત્રી દર ડિજિટાઈઝેશન અથવા મંજૂરી પ્રક્રિયા હેઠળ છે. દસ્તાવેજ અપલોડ થઈ સમીક્ષા પૂર્ણ થતાં જ અહીં સીધો ઉપલબ્ધ થશે.
+                            </p>
+                            <div className="pt-2">
                                 <a
-                                    href={lookupResult.pdf_slice_url}
+                                    href="https://wa.me/917861029433?text=%E0%AA%A8%E0%AA%AE%E0%AA%B8%E0%AB%8D%E0%AA%A4%E0%AB%87%20DraftSetu%20%E0%AA%B8%E0%AA%AA%E0%AB%8B%E0%AA%B0%E0%AB%8D%E0%AA%9F%2C%20%E0%AA%AE%E0%AA%A8%E0%AB%87%20%E0%AA%9C%E0%AA%82%E0%AA%A4%E0%AB%8D%E0%AA%B0%E0%AB%80%20%E0%AA%A6%E0%AA%B0%20%E0%AA%85%E0%AA%82%E0%AA%97%E0%AB%87%20%E0%AA%B8%E0%AA%B9%E0%AA%BE%E0%AA%AF%20%E0%AA%9C%E0%AB%8B%E0%AA%88%E0%AA%8F%20%E0%AA%9B%E0%AB%87."
                                     target="_blank"
                                     rel="noopener noreferrer"
-                                    className="flex items-center gap-1 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white font-bold text-xs px-2.5 py-2 rounded-xl border border-slate-700 transition"
-                                    title="Open in new window"
+                                    className="inline-flex items-center gap-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs px-4 py-2.5 rounded-xl transition shadow-xs"
                                 >
-                                    <span>↗️</span>
+                                    <span>💬</span>
+                                    <span>સપોર્ટ ટીમનો સંપર્ક કરો (Contact Support)</span>
                                 </a>
                             </div>
                         </div>
+                    )}
 
-                        {/* Interactive Rates Breakdown Card if rate_details exists */}
-                        {lookupResult.rate_details && Object.keys(lookupResult.rate_details).length > 0 && (
-                            <div className="mx-4 sm:mx-6 p-4 bg-amber-50/70 border border-amber-200 rounded-2xl space-y-2">
-                                <div className="flex items-center justify-between">
-                                    <h4 className="text-xs font-black text-amber-950 flex items-center gap-1.5">
-                                        <span>📊</span>
-                                        <span>વાર્ષિક મૂલ્યાંકન સત્તાવાર દર પત્રક (Official Rate Details per Sq. Meter)</span>
-                                    </h4>
-                                    <span className="text-[10px] font-bold text-amber-800 bg-amber-100 px-2 py-0.5 rounded-full">
-                                        ચોરસ મીટર દીઠ ભાવ (₹/Sq.m)
-                                    </span>
-                                </div>
-                                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 pt-1">
-                                    {Object.entries(lookupResult.rate_details).map(([rateKey, rateVal]) => (
-                                        <div key={rateKey} className="bg-white p-2.5 rounded-xl border border-amber-100 shadow-2xs">
-                                            <div className="text-[10px] font-bold text-slate-500 uppercase tracking-tight">
-                                                {rateKey === 'residential' ? '🏠 રહેણાંક' :
-                                                 rateKey === 'office' ? '🏢 ઓફિસ' :
-                                                 rateKey === 'commercial' ? '🏪 દુકાન/વાણિજ્યિક' :
-                                                 rateKey === 'industrial' ? '🏭 ઔદ્યોગિક' :
-                                                 rateKey === 'open_plot' ? '🟩 ખુલ્લો પ્લોટ' : rateKey}
-                                            </div>
-                                            <div className="text-base font-black text-slate-900 mt-0.5">
-                                                ₹{rateVal.toLocaleString('en-IN')}
-                                            </div>
-                                            <div className="text-[9px] text-slate-400">દર પ્રતિ ચો.મી.</div>
-                                        </div>
-                                    ))}
+                    {!lookupResult && !isLookingUp && (
+                            <div className="bg-blue-50/60 border border-blue-200/70 rounded-2xl p-6 text-center text-xs text-blue-900 font-bold space-y-1">
+                                <div>👆 કૃપા કરીને ઉપર આપેલ યાદીમાંથી જિલ્લો, વિસ્તારનો પ્રકાર, તાલુકો અને ગામ/વિસ્તાર પસંદ કરો.</div>
+                                <div className="text-[11px] text-blue-700/80 font-normal">
+                                    પસંદગી પૂર્ણ થતાં જ સત્તાવાર જંત્રી પીડીએફ પેજ અને સત્તાવાર દર પત્રક સ્ક્રીન પર દેખાશે.
                                 </div>
                             </div>
-                        )}
+                    )}
 
-                        {/* Embedded PDF Viewer Iframe */}
-                        <div className="p-4 sm:p-6 bg-slate-100 flex justify-center">
-                            <div
-                                className="w-full bg-white rounded-2xl shadow-md border border-slate-200 overflow-hidden transition-all duration-200"
-                                style={{ transform: zoomLevel !== 100 ? `scale(${zoomLevel / 100})` : 'none', transformOrigin: 'top center' }}
-                            >
-                                <iframe
-                                    ref={iframeRef}
-                                    src={`${lookupResult.pdf_slice_url}#toolbar=0&navpanes=0`}
-                                    title={`Jantri ${lookupResult.village_name_gu}`}
-                                    className="w-full h-[650px] sm:h-[800px] border-0"
-                                />
-                            </div>
                         </div>
-                    </div>
-                )}
-
-                {lookupResult && !lookupResult.found && (
-                    <div className="bg-white rounded-[28px] border border-slate-200 p-8 sm:p-12 text-center space-y-4 shadow-xs">
-                        <div className="text-4xl">📄</div>
-                        <h3 className="text-base sm:text-lg font-black text-slate-800">
-                            આ ગામ / વિસ્તાર માટે જંત્રી પીડીએફ હાલ ઉપલબ્ધ નથી
-                        </h3>
-                        <p className="text-xs sm:text-sm text-slate-500 max-w-md mx-auto leading-relaxed">
-                            પસંદ કરેલ ગામ માટે જંત્રી દર ડિજિટાઈઝેશન અથવા મંજૂરી પ્રક્રિયા હેઠળ છે. દસ્તાવેજ અપલોડ થઈ સમીક્ષા પૂર્ણ થતાં જ અહીં સીધો ઉપલબ્ધ થશે.
-                        </p>
-                        <div className="pt-2">
-                            <a
-                                href="https://wa.me/917861029433?text=%E0%AA%A8%E0%AA%AE%E0%AA%B8%E0%AB%8D%E0%AA%A4%E0%AB%87%20DraftSetu%20%E0%AA%B8%E0%AA%AA%E0%AB%8B%E0%AA%B0%E0%AB%8D%E0%AA%9F%2C%20%E0%AA%AE%E0%AA%A8%E0%AB%87%20%E0%AA%9C%E0%AA%82%E0%AA%A4%E0%AB%8D%E0%AA%B0%E0%AB%80%20%E0%AA%A6%E0%AA%B0%20%E0%AA%85%E0%AA%82%E0%AA%97%E0%AB%87%20%E0%AA%B8%E0%AA%B9%E0%AA%BE%E0%AA%AF%20%E0%AA%9C%E0%AB%8B%E0%AA%88%E0%AA%8F%20%E0%AA%9B%E0%AB%87."
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs px-4 py-2.5 rounded-xl transition shadow-xs"
-                            >
-                                <span>💬</span>
-                                <span>સપોર્ટ ટીમનો સંપર્ક કરો (Contact Support)</span>
-                            </a>
-                        </div>
-                    </div>
-                )}
-
-                {!lookupResult && !isLookingUp && (
-                    selectedDistrictId && selectedDistrict && !selectedDistrict.has_published_data ? (
-                        <div className="bg-amber-50 border border-amber-200 rounded-2xl p-6 sm:p-8 text-center space-y-2 shadow-xs">
-                            <div className="text-3xl">⚠️</div>
-                            <h3 className="text-base sm:text-lg font-black text-amber-900">
-                                આ જિલ્લામાં જંત્રી સેવા હાલમાં ઉપલબ્ધ નથી.
-                            </h3>
-                            <p className="text-xs sm:text-sm text-amber-800/80 max-w-md mx-auto leading-relaxed">
-                                પસંદ કરેલ જિલ્લા ({selectedDistrict.name_gu}) માટે સત્તાવાર જંત્રી દરો ડિજિટાઈઝેશન અથવા મંજૂરી પ્રક્રિયા હેઠળ છે. દસ્તાવેજ અપલોડ થઈ સમીક્ષા પૂર્ણ થતાં જ અહીં સીધો ઉપલબ્ધ થશે.
-                            </p>
-                        </div>
-                    ) : (
-                        <div className="bg-blue-50/60 border border-blue-200/70 rounded-2xl p-6 text-center text-xs text-blue-900 font-bold space-y-1">
-                            <div>👆 કૃપા કરીને ઉપર આપેલ યાદીમાંથી જિલ્લો, વિસ્તારનો પ્રકાર, તાલુકો અને ગામ/વિસ્તાર પસંદ કરો.</div>
-                            <div className="text-[11px] text-blue-700/80 font-normal">
-                                પસંદગી પૂર્ણ થતાં જ સત્તાવાર જંત્રી પીડીએફ પેજ અને સત્તાવાર દર પત્રક સ્ક્રીન પર દેખાશે.
-                            </div>
-                        </div>
-                    )
-                )}
-
-            </div>
 
             {/* Copy Toast */}
-            {copyToast && (
-                <div className="fixed bottom-6 right-6 z-50 bg-slate-900 text-white px-5 py-3 rounded-2xl shadow-xl flex items-center gap-2 text-xs font-bold border border-slate-700 animate-fade-in">
-                    <span>📋</span>
-                    <span>લિંક કૉપિ થઈ ગઈ છે!</span>
-                </div>
-            )}
+                    {copyToast && (
+                        <div className="fixed bottom-6 right-6 z-50 bg-slate-900 text-white px-5 py-3 rounded-2xl shadow-xl flex items-center gap-2 text-xs font-bold border border-slate-700 animate-fade-in">
+                            <span>📋</span>
+                            <span>લિંક કૉપિ થઈ ગઈ છે!</span>
+                        </div>
+                    )}
 
-            <Footer onNavigate={onNavigate} />
-        </div>
-    );
+                    <Footer onNavigate={onNavigate} />
+                </div>
+                );
 };
 
-export default JantriCustomerView;
+                export default JantriCustomerView;

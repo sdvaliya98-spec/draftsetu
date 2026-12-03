@@ -73,6 +73,8 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
     const [reviewFilterAreaType, setReviewFilterAreaType] = useState('ALL');
     const [reviewFilterLocalBody, setReviewFilterLocalBody] = useState('');
     const [reviewFilterTpScheme, setReviewFilterTpScheme] = useState('');
+    const [reviewFilterRawDistrict, setReviewFilterRawDistrict] = useState('');
+    const [reviewFilterRawTaluka, setReviewFilterRawTaluka] = useState('');
     const [reviewFilterConfidence, setReviewFilterConfidence] = useState('ALL');
     const [reviewFilterStatus, setReviewFilterStatus] = useState('ALL');
     const [reviewSearch, setReviewSearch] = useState('');
@@ -96,6 +98,8 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
     const [reviewTotalCount, setReviewTotalCount] = useState(0);
     const [reviewTotalPages, setReviewTotalPages] = useState(1);
     const [isLoadingMappings, setIsLoadingMappings] = useState(false);
+    const reviewFetchSeqRef = useRef(0);
+    const reviewAbortRef = useRef(null);
     const [isExportingExcel, setIsExportingExcel] = useState(false);
     const [processingActionId, setProcessingActionId] = useState(null);
     const [isBatchProcessing, setIsBatchProcessing] = useState(false);
@@ -111,6 +115,7 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
     const [manualAssignMapping, setManualAssignMapping] = useState(null);
     const [manualAssignTalukas, setManualAssignTalukas] = useState([]);
     const [manualAssignVillages, setManualAssignVillages] = useState([]);
+    const [manualAssignDistrictId, setManualAssignDistrictId] = useState('');
     const [manualAssignTalukaId, setManualAssignTalukaId] = useState('');
     const [manualAssignVillageId, setManualAssignVillageId] = useState('');
     const [manualAssignNotes, setManualAssignNotes] = useState('');
@@ -119,6 +124,17 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
     const [isSavingManualAssign, setIsSavingManualAssign] = useState(false);
     const [isUndoingManualAssign, setIsUndoingManualAssign] = useState(false);
     const [manualAssignFeedback, setManualAssignFeedback] = useState(null);
+
+    // Review Bulk Reassign Modal state
+    const [isBulkReassignOpen, setIsBulkReassignOpen] = useState(false);
+    const [bulkReassignDistrictId, setBulkReassignDistrictId] = useState('');
+    const [bulkReassignTalukaId, setBulkReassignTalukaId] = useState('');
+    const [bulkReassignVillageId, setBulkReassignVillageId] = useState('');
+    const [bulkReassignTalukas, setBulkReassignTalukas] = useState([]);
+    const [bulkReassignVillages, setBulkReassignVillages] = useState([]);
+    const [isSavingBulkReassign, setIsSavingBulkReassign] = useState(false);
+    const [lastBulkBatch, setLastBulkBatch] = useState(null);
+    const [isRollingBackBatch, setIsRollingBackBatch] = useState(false);
     const [editForm, setEditForm] = useState({
         district_id: '',
         taluka_id: '',
@@ -226,6 +242,13 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
 
     // 5. Load Review Mappings
     const loadReviewMappings = async () => {
+        const requestSeq = ++reviewFetchSeqRef.current;
+        if (reviewAbortRef.current) {
+            reviewAbortRef.current.abort();
+        }
+        const controller = new AbortController();
+        reviewAbortRef.current = controller;
+
         try {
             setIsLoadingMappings(true);
             let url = `${apiBase}/api/admin/jantri/review?page=${reviewPage}&page_size=${reviewPageSize}`;
@@ -236,13 +259,21 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
             if (reviewFilterAreaType && reviewFilterAreaType !== 'ALL') url += `&area_type=${reviewFilterAreaType}`;
             if (reviewFilterLocalBody && reviewFilterLocalBody.trim()) url += `&local_body=${encodeURIComponent(reviewFilterLocalBody.trim())}`;
             if (reviewFilterTpScheme && reviewFilterTpScheme.trim()) url += `&tp_scheme=${encodeURIComponent(reviewFilterTpScheme.trim())}`;
+            if (reviewFilterRawDistrict && reviewFilterRawDistrict.trim()) url += `&raw_district=${encodeURIComponent(reviewFilterRawDistrict.trim())}`;
+            if (reviewFilterRawTaluka && reviewFilterRawTaluka.trim()) url += `&raw_taluka=${encodeURIComponent(reviewFilterRawTaluka.trim())}`;
             if (reviewFilterConfidence && reviewFilterConfidence !== 'ALL') url += `&confidence=${reviewFilterConfidence}`;
             if (reviewFilterStatus && reviewFilterStatus !== 'ALL') url += `&status=${encodeURIComponent(reviewFilterStatus)}`;
             if (reviewSearch.trim()) url += `&search=${encodeURIComponent(reviewSearch.trim())}`;
 
-            const res = await fetch(url, { credentials: 'include', headers: getAuthHeaders() });
+            const res = await fetch(url, {
+                credentials: 'include',
+                headers: getAuthHeaders(),
+                signal: controller.signal
+            });
+            if (requestSeq !== reviewFetchSeqRef.current) return;
             if (res.ok) {
                 const data = await res.json();
+                if (requestSeq !== reviewFetchSeqRef.current) return;
                 setMappings(data.items || []);
                 setReviewTotalPages(data.total_pages || 1);
                 setReviewTotalCount(data.total || 0);
@@ -251,9 +282,12 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
                 }
             }
         } catch (e) {
+            if (e?.name === 'AbortError') return;
             console.error('Error loading review mappings:', e);
         } finally {
-            setIsLoadingMappings(false);
+            if (requestSeq === reviewFetchSeqRef.current) {
+                setIsLoadingMappings(false);
+            }
         }
     };
 
@@ -270,6 +304,8 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
             if (reviewFilterAreaType && reviewFilterAreaType !== 'ALL') params.set('area_type', reviewFilterAreaType);
             if (reviewFilterLocalBody && reviewFilterLocalBody.trim()) params.set('local_body', reviewFilterLocalBody.trim());
             if (reviewFilterTpScheme && reviewFilterTpScheme.trim()) params.set('tp_scheme', reviewFilterTpScheme.trim());
+            if (reviewFilterRawDistrict && reviewFilterRawDistrict.trim()) params.set('raw_district', reviewFilterRawDistrict.trim());
+            if (reviewFilterRawTaluka && reviewFilterRawTaluka.trim()) params.set('raw_taluka', reviewFilterRawTaluka.trim());
             if (reviewFilterConfidence && reviewFilterConfidence !== 'ALL') params.set('confidence', reviewFilterConfidence);
             if (reviewFilterStatus && reviewFilterStatus !== 'ALL') params.set('status', reviewFilterStatus);
             if (reviewSearch.trim()) params.set('search', reviewSearch.trim());
@@ -345,6 +381,8 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
         reviewFilterAreaType,
         reviewFilterLocalBody,
         reviewFilterTpScheme,
+        reviewFilterRawDistrict,
+        reviewFilterRawTaluka,
         reviewFilterConfidence,
         reviewFilterStatus,
         reviewSearch,
@@ -365,7 +403,12 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
                 if (res.ok) {
                     const data = await res.json();
                     setScanProgress(data);
-                    if (data.status === 'COMPLETED' || data.status === 'FAILED') {
+                    if (
+                        data.status === 'COMPLETED' ||
+                        data.status === 'FAILED' ||
+                        data.status === 'INTERRUPTED' ||
+                        data.status === 'PARTIAL'
+                    ) {
                         clearInterval(interval);
                         loadStats();
                         loadCoverage();
@@ -480,8 +523,15 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
             });
             if (res.ok) {
                 const data = await res.json();
-                setActiveScanJobId(data.job_id);
-                alert(`સ્કેનિંગ શરૂ થઈ ગયું છે! (Job ID: ${data.job_id})`);
+                const trackedJobId = data.new_job_id || data.job_id;
+                if (trackedJobId) {
+                    setScanProgress(null);
+                    setActiveScanJobId(trackedJobId);
+                }
+                const resumeHint = data.resumed_from_page && data.resumed_from_page > 1
+                    ? ` (ચેકપોઇન્ટ પાના ${data.resumed_from_page} થી આગળ ચાલુ)`
+                    : '';
+                alert(`સ્કેનિંગ શરૂ થઈ ગયું છે! (Job ID: ${trackedJobId})${resumeHint}`);
                 loadDocuments();
             } else {
                 const err = await res.json();
@@ -538,6 +588,26 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
         } catch (e) {
             console.error('Approval error:', e);
             alert('સર્વર સાથે સંપર્ક કરવામાં ક્ષતિ. કૃપા કરીને ફરી પ્રયાસ કરો.');
+        } finally {
+            setProcessingActionId(null);
+        }
+    };
+
+    const handleRevertApprovalMapping = async (m) => {
+        if (processingActionId || isBatchProcessing) return;
+        if (!window.confirm(`શું તમે '${m.raw_village_name}' ની મંજૂરી રદ કરી તેને ફરી 'Pending Review' સ્થિતિમાં મૂકવા માંગો છો?`)) return;
+        try {
+            setProcessingActionId(m.id);
+            const res = await fetch(`${apiBase}/api/admin/jantri/mapping/${m.id}/revert-approval`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+                credentials: 'include',
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data?.detail || 'મંજૂરી પૂર્વવત કરવામાં ક્ષતિ આવી.');
+            await Promise.all([loadReviewMappings(), loadStats(), loadCoverage()]);
+        } catch (e) {
+            alert('Error: ' + e.message);
         } finally {
             setProcessingActionId(null);
         }
@@ -833,6 +903,30 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
         }
     };
 
+    const loadManualTalukasForDistrict = async (distId) => {
+        if (!distId) {
+            setManualAssignTalukas([]);
+            return [];
+        }
+        try {
+            const res = await fetch(`${apiBase}/api/admin/jantri/masters/talukas?district_id=${distId}&include_inactive=false&deleted_filter=ACTIVE_ONLY`, {
+                headers: getAuthHeaders(),
+                credentials: 'include'
+            });
+            if (res.ok) {
+                const tData = await res.json();
+                const list = Array.isArray(tData) ? tData : [];
+                setManualAssignTalukas(list);
+                return list;
+            }
+            setManualAssignTalukas([]);
+        } catch (err) {
+            console.error('Error loading manual talukas:', err);
+            setManualAssignTalukas([]);
+        }
+        return [];
+    };
+
     const loadManualVillagesForTaluka = async (talId, distId) => {
         if (!talId) {
             setManualAssignVillages([]);
@@ -840,10 +934,14 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
         }
         try {
             const q = distId ? `&district_id=${distId}` : '';
-            const res = await fetch(`${apiBase}/api/jantri/villages?taluka_id=${talId}${q}&all=true`);
+            const res = await fetch(`${apiBase}/api/admin/jantri/masters/areas?taluka_id=${talId}${q}&include_inactive=false&deleted_filter=ACTIVE_ONLY&page=1&page_size=500`, {
+                headers: getAuthHeaders(),
+                credentials: 'include'
+            });
             if (res.ok) {
                 const data = await res.json();
-                setManualAssignVillages(Array.isArray(data) ? data : []);
+                const list = Array.isArray(data) ? data : (Array.isArray(data?.items) ? data.items : []);
+                setManualAssignVillages(list);
             } else {
                 setManualAssignVillages([]);
             }
@@ -857,9 +955,10 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
         setManualAssignMapping(m);
         setManualAssignFeedback(null);
         setManualAssignNotes(m.notes || '');
-        const distId = m.district_id || (documents.find(d => d.id === m.document_id)?.district_id) || '';
+        const distId = m.district_id ? String(m.district_id) : '';
         const initialTalId = m.taluka_id ? String(m.taluka_id) : '';
         const initialVilId = m.village_id ? String(m.village_id) : '';
+        setManualAssignDistrictId(distId);
         setManualAssignTalukaId(initialTalId);
         setManualAssignVillageId(initialVilId);
         setManualAssignTalukas([]);
@@ -867,15 +966,7 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
         setManualAssignAuditLogs([]);
 
         if (distId) {
-            try {
-                const res = await fetch(`${apiBase}/api/jantri/talukas?district_id=${distId}&all=true`);
-                if (res.ok) {
-                    const tData = await res.json();
-                    setManualAssignTalukas(Array.isArray(tData) ? tData : []);
-                }
-            } catch (err) {
-                console.error('Error loading manual talukas:', err);
-            }
+            await loadManualTalukasForDistrict(distId);
         }
         if (initialTalId) {
             loadManualVillagesForTaluka(initialTalId, distId);
@@ -883,21 +974,30 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
         loadManualAssignAudit(m.id);
     };
 
+    const handleManualDistrictChange = (nextDistId) => {
+        setManualAssignDistrictId(nextDistId);
+        setManualAssignTalukaId('');
+        setManualAssignVillageId('');
+        setManualAssignVillages([]);
+        setManualAssignFeedback(null);
+        loadManualTalukasForDistrict(nextDistId);
+    };
+
     const handleManualTalukaChange = (nextTalId) => {
         setManualAssignTalukaId(nextTalId);
         setManualAssignVillageId('');
         setManualAssignFeedback(null);
-        const distId = manualAssignMapping?.district_id || (documents.find(d => d.id === manualAssignMapping?.document_id)?.district_id) || '';
-        loadManualVillagesForTaluka(nextTalId, distId);
+        loadManualVillagesForTaluka(nextTalId, manualAssignDistrictId);
     };
 
     const handleSaveManualAssign = async (e) => {
         if (e && e.preventDefault) e.preventDefault();
         if (!manualAssignMapping) return;
+        const distId = manualAssignDistrictId ? parseInt(manualAssignDistrictId, 10) : null;
         const talId = manualAssignTalukaId ? parseInt(manualAssignTalukaId, 10) : null;
         const vilId = manualAssignVillageId ? parseInt(manualAssignVillageId, 10) : null;
-        if (talId === null && vilId === null) {
-            setManualAssignFeedback({ type: 'error', text: 'કૃપા કરીને ઓછામાં ઓછો માસ્ટર તાલુકો અથવા ગામ પસંદ કરો.' });
+        if (distId === null && talId === null && vilId === null) {
+            setManualAssignFeedback({ type: 'error', text: 'કૃપા કરીને ઓછામાં ઓછો માસ્ટર જિલ્લો, તાલુકો અથવા ગામ પસંદ કરો.' });
             return;
         }
         setIsSavingManualAssign(true);
@@ -908,6 +1008,7 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
                 headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
                 credentials: 'include',
                 body: JSON.stringify({
+                    district_id: distId,
                     taluka_id: talId,
                     village_id: vilId,
                     notes: manualAssignNotes !== '' ? manualAssignNotes : null
@@ -918,14 +1019,17 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
                 setManualAssignFeedback({ type: 'error', text: data?.detail || 'માસ્ટર અસાઇનમેન્ટ નિષ્ફળ ગયું.' });
                 return;
             }
+            const selectedDist = districts.find(d => String(d.id) === String(data.district_id));
             const selectedTal = manualAssignTalukas.find(t => String(t.id) === String(data.taluka_id));
             const selectedVil = manualAssignVillages.find(v => String(v.id) === String(data.village_id));
             setManualAssignMapping(prev => prev ? ({
                 ...prev,
+                district_id: data.district_id,
                 taluka_id: data.taluka_id,
                 village_id: data.village_id,
-                taluka_name_gu: selectedTal ? selectedTal.name_gu : prev.taluka_name_gu,
-                village_name_gu: selectedVil ? selectedVil.name_gu : (data.village_id ? prev.village_name_gu : null),
+                district_name_gu: selectedDist ? selectedDist.name_gu : (data.district_id ? prev.district_name_gu : prev.raw_district_name),
+                taluka_name_gu: selectedTal ? selectedTal.name_gu : (data.taluka_id ? prev.taluka_name_gu : prev.raw_taluka_name),
+                village_name_gu: selectedVil ? selectedVil.name_gu : (data.village_id ? prev.village_name_gu : prev.raw_village_name),
                 approval_status: data.approval_status,
                 is_published: data.is_published,
                 reviewed_by: data.reviewed_by || prev.reviewed_by,
@@ -935,7 +1039,7 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
                 type: 'success',
                 text: data.no_change
                     ? 'કોઈ ફેરફાર નથી — પસંદ કરેલ માસ્ટર પહેલેથી જ અસાઇન કરેલ છે.'
-                    : 'મેન્યુઅલ માસ્ટર અસાઇનમેન્ટ સફળતાપૂર્વક સાચવવામાં આવ્યું (મંજૂર/પ્રકાશિત આપમેળે થયેલ નથી).'
+                    : 'મેન્યુઅલ માસ્ટર અસાઇનમેન્ટ સફળતાપૂર્વક સાચવવામાં આવ્યું (મૂળ PDF નામો યથાવત રાખેલ છે).'
             });
             await Promise.all([
                 loadReviewMappings(),
@@ -965,18 +1069,25 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
                 setManualAssignFeedback({ type: 'error', text: data?.detail || 'Undo નિષ્ફળ ગયું.' });
                 return;
             }
+            const nextDistStr = data.district_id ? String(data.district_id) : '';
             const nextTalStr = data.taluka_id ? String(data.taluka_id) : '';
             const nextVilStr = data.village_id ? String(data.village_id) : '';
+            setManualAssignDistrictId(nextDistStr);
             setManualAssignTalukaId(nextTalStr);
             setManualAssignVillageId(nextVilStr);
-            const distId = manualAssignMapping.district_id || (documents.find(d => d.id === manualAssignMapping.document_id)?.district_id) || '';
+            if (nextDistStr) {
+                await loadManualTalukasForDistrict(nextDistStr);
+            } else {
+                setManualAssignTalukas([]);
+            }
             if (nextTalStr) {
-                await loadManualVillagesForTaluka(nextTalStr, distId);
+                await loadManualVillagesForTaluka(nextTalStr, nextDistStr);
             } else {
                 setManualAssignVillages([]);
             }
             setManualAssignMapping(prev => prev ? ({
                 ...prev,
+                district_id: data.district_id,
                 taluka_id: data.taluka_id,
                 village_id: data.village_id,
                 approval_status: data.approval_status,
@@ -991,6 +1102,122 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
             setManualAssignFeedback({ type: 'error', text: 'નેટવર્ક અથવા સર્વર ભૂલ: ' + err.message });
         } finally {
             setIsUndoingManualAssign(false);
+        }
+    };
+
+    const handleOpenBulkReassign = () => {
+        setBulkReassignDistrictId('');
+        setBulkReassignTalukaId('');
+        setBulkReassignVillageId('');
+        setBulkReassignTalukas([]);
+        setBulkReassignVillages([]);
+        setIsBulkReassignOpen(true);
+    };
+
+    const handleBulkReassignDistrictChange = async (nextDistId) => {
+        setBulkReassignDistrictId(nextDistId);
+        setBulkReassignTalukaId('');
+        setBulkReassignVillageId('');
+        setBulkReassignVillages([]);
+        if (!nextDistId) {
+            setBulkReassignTalukas([]);
+            return;
+        }
+        try {
+            const res = await fetch(`${apiBase}/api/admin/jantri/masters/talukas?district_id=${nextDistId}&include_inactive=false&deleted_filter=ACTIVE_ONLY`, {
+                headers: getAuthHeaders(),
+                credentials: 'include'
+            });
+            if (res.ok) {
+                const tData = await res.json();
+                setBulkReassignTalukas(Array.isArray(tData) ? tData : []);
+            }
+        } catch (err) {
+            console.error('Error loading bulk reassign talukas:', err);
+        }
+    };
+
+    const handleBulkReassignTalukaChange = async (nextTalId) => {
+        setBulkReassignTalukaId(nextTalId);
+        setBulkReassignVillageId('');
+        if (!nextTalId) {
+            setBulkReassignVillages([]);
+            return;
+        }
+        try {
+            const res = await fetch(`${apiBase}/api/admin/jantri/masters/areas?taluka_id=${nextTalId}&include_inactive=false&deleted_filter=ACTIVE_ONLY&page=1&page_size=500`, {
+                headers: getAuthHeaders(),
+                credentials: 'include'
+            });
+            if (res.ok) {
+                const vData = await res.json();
+                setBulkReassignVillages(Array.isArray(vData?.items) ? vData.items : (Array.isArray(vData) ? vData : []));
+            }
+        } catch (err) {
+            console.error('Error loading bulk reassign villages:', err);
+        }
+    };
+
+    const handleSubmitBulkReassign = async (e) => {
+        if (e && e.preventDefault) e.preventDefault();
+        if (!bulkReassignDistrictId || selectedMappingIds.length === 0) return;
+        const distLabel = districts.find(d => String(d.id) === String(bulkReassignDistrictId))?.name_gu || `#${bulkReassignDistrictId}`;
+        const talLabel = bulkReassignTalukaId
+            ? (bulkReassignTalukas.find(t => String(t.id) === String(bulkReassignTalukaId))?.name_gu || `#${bulkReassignTalukaId}`)
+            : 'વર્તમાન / પસંદ કરેલ નથી';
+        const vilLabel = bulkReassignVillageId
+            ? (bulkReassignVillages.find(v => String(v.id) === String(bulkReassignVillageId))?.name_gu || `#${bulkReassignVillageId}`)
+            : 'મૂળ રાખો';
+        if (!window.confirm(
+            `ખાતરી કરો: પસંદ કરેલ ${selectedMappingIds.length} રેકોર્ડ્સને વહીવટી રીતે "${distLabel} / ${talLabel} / ${vilLabel}" માં બલ્ક-અસાઇન કરવા છે?\n(મૂળ PDF નામો, પાના રેન્જ અને Pending Review સ્થિતિ યથાવત રહેશે.)`
+        )) return;
+
+        setIsSavingBulkReassign(true);
+        try {
+            const res = await fetch(`${apiBase}/api/admin/jantri/review/bulk-reassign`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+                credentials: 'include',
+                body: JSON.stringify({
+                    mapping_ids: selectedMappingIds,
+                    target_district_id: parseInt(bulkReassignDistrictId, 10),
+                    target_taluka_id: bulkReassignTalukaId ? parseInt(bulkReassignTalukaId, 10) : null,
+                    target_village_id: bulkReassignVillageId ? parseInt(bulkReassignVillageId, 10) : null,
+                }),
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data?.detail || 'બલ્ક રીમેપ નિષ્ફળ ગયું.');
+            setIsBulkReassignOpen(false);
+            setSelectedMappingIds([]);
+            setLastBulkBatch({ batch_id: data.batch_id, updated_count: data.updated_count });
+            await Promise.all([loadReviewMappings(), loadStats(), loadCoverage()]);
+            alert(`સફળતાપૂર્વક ${data.updated_count} મેપિંગ્સ અપડેટ થયા (બેચ: ${data.batch_id}).`);
+        } catch (err) {
+            alert('Error: ' + err.message);
+        } finally {
+            setIsSavingBulkReassign(false);
+        }
+    };
+
+    const handleRollbackLastBulkBatch = async () => {
+        if (!lastBulkBatch?.batch_id || isRollingBackBatch) return;
+        if (!window.confirm(`શું તમે બેચ ${lastBulkBatch.batch_id} (${lastBulkBatch.updated_count} રેકોર્ડ્સ) રોલબેક (Undo) કરવા માંગો છો?`)) return;
+        setIsRollingBackBatch(true);
+        try {
+            const res = await fetch(`${apiBase}/api/admin/jantri/bulk-remap/rollback/${lastBulkBatch.batch_id}`, {
+                method: 'POST',
+                headers: getAuthHeaders(),
+                credentials: 'include',
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data?.detail || 'રોલબેક નિષ્ફળ ગયું.');
+            setLastBulkBatch(null);
+            await Promise.all([loadReviewMappings(), loadStats(), loadCoverage()]);
+            alert(`બેચ ${data.batch_id} સફળતાપૂર્વક રોલબેક (${data.restored_count} રેકોર્ડ્સ) થયું.`);
+        } catch (err) {
+            alert('Error: ' + err.message);
+        } finally {
+            setIsRollingBackBatch(false);
         }
     };
 
@@ -1173,8 +1400,8 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
                         type="button"
                         onClick={() => setActiveSubTab('coverage')}
                         className={`px-4 py-2 text-xs font-black rounded-xl transition cursor-pointer flex items-center gap-1.5 ${activeSubTab === 'coverage'
-                                ? 'bg-white text-blue-900 shadow-sm'
-                                : 'text-slate-600 hover:text-slate-900'
+                            ? 'bg-white text-blue-900 shadow-sm'
+                            : 'text-slate-600 hover:text-slate-900'
                             }`}
                     >
                         <span>📊</span>
@@ -1184,8 +1411,8 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
                         type="button"
                         onClick={() => setActiveSubTab('overview')}
                         className={`px-4 py-2 text-xs font-black rounded-xl transition cursor-pointer flex items-center gap-1.5 ${activeSubTab === 'overview'
-                                ? 'bg-white text-blue-900 shadow-sm'
-                                : 'text-slate-600 hover:text-slate-900'
+                            ? 'bg-white text-blue-900 shadow-sm'
+                            : 'text-slate-600 hover:text-slate-900'
                             }`}
                     >
                         <span>📁</span>
@@ -1195,8 +1422,8 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
                         type="button"
                         onClick={() => setActiveSubTab('review')}
                         className={`px-4 py-2 text-xs font-black rounded-xl transition cursor-pointer flex items-center gap-1.5 ${activeSubTab === 'review'
-                                ? 'bg-white text-blue-900 shadow-sm'
-                                : 'text-slate-600 hover:text-slate-900'
+                            ? 'bg-white text-blue-900 shadow-sm'
+                            : 'text-slate-600 hover:text-slate-900'
                             }`}
                     >
                         <span>🔍</span>
@@ -1206,8 +1433,8 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
                         type="button"
                         onClick={() => setActiveSubTab('masters')}
                         className={`px-4 py-2 text-xs font-black rounded-xl transition cursor-pointer flex items-center gap-1.5 ${activeSubTab === 'masters'
-                                ? 'bg-white text-blue-900 shadow-sm'
-                                : 'text-slate-600 hover:text-slate-900'
+                            ? 'bg-white text-blue-900 shadow-sm'
+                            : 'text-slate-600 hover:text-slate-900'
                             }`}
                     >
                         <span>🏛️</span>
@@ -1244,13 +1471,17 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
                 </div>
             </div>
 
-            {/* Live Scan Job Progress Notification */}
-            {scanProgress && scanProgress.status === 'PROCESSING' && (
+            {/* Live Scan Job Progress / Recovery Notification */}
+            {scanProgress && ['QUEUED', 'PENDING', 'PROCESSING'].includes(scanProgress.status) && (
                 <div className="bg-blue-50 border border-blue-200 rounded-2xl p-4 space-y-2 animate-pulse">
                     <div className="flex items-center justify-between text-xs font-black text-blue-900">
                         <span className="flex items-center gap-2">
                             <span className="animate-spin text-sm">⏳</span>
-                            <span>ઓટોમેટિક સ્કેનિંગ ચાલુ છે... (Job: {scanProgress.job_id})</span>
+                            <span>
+                                {scanProgress.status === 'QUEUED' || scanProgress.status === 'PENDING'
+                                    ? `સ્કેનિંગ કતારમાં છે (Queued)... (Job: ${scanProgress.job_id})`
+                                    : `ઓટોમેટિક સ્કેનિંગ ચાલુ છે... (Job: ${scanProgress.job_id})`}
+                            </span>
                         </span>
                         <span>{scanProgress.progress_percent}% પૂર્ણ</span>
                     </div>
@@ -1264,6 +1495,23 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
                         <span>પાનું: {scanProgress.current_page} / {scanProgress.total_pages}</span>
                         <span>ડિટેક્ટ થયેલ ગામો: {scanProgress.detected_villages_count}</span>
                     </div>
+                </div>
+            )}
+
+            {scanProgress && (scanProgress.status === 'INTERRUPTED' || scanProgress.status === 'FAILED') && (
+                <div className={`border rounded-2xl p-4 space-y-1.5 ${scanProgress.status === 'INTERRUPTED'
+                        ? 'bg-amber-50 border-amber-200 text-amber-900'
+                        : 'bg-rose-50 border-rose-200 text-rose-900'
+                    }`}>
+                    <div className="flex items-center justify-between text-xs font-black">
+                        <span>
+                            {scanProgress.status === 'INTERRUPTED' ? '⚠️ સ્કેન અટકી ગયેલ છે (Interrupted)' : '❌ સ્કેન નિષ્ફળ (Failed)'} — Job: {scanProgress.job_id}
+                        </span>
+                        <span>ચેકપોઇન્ટ પાનું: {scanProgress.last_checkpoint_page || scanProgress.current_page || 0} / {scanProgress.total_pages || 0}</span>
+                    </div>
+                    {scanProgress.error_message && (
+                        <div className="text-[11px] font-bold">{scanProgress.error_message}</div>
+                    )}
                 </div>
             )}
 
@@ -1343,8 +1591,8 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
                                     type="button"
                                     onClick={() => setCoverageFilterStatus(tab.id)}
                                     className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${coverageFilterStatus === tab.id
-                                            ? 'bg-blue-900 text-white shadow-xs'
-                                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                                        ? 'bg-blue-900 text-white shadow-xs'
+                                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                                         }`}
                                 >
                                     {tab.label}
@@ -1464,9 +1712,9 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
 
                                                 <td className="p-3.5">
                                                     <span className={`px-2.5 py-1 rounded-full text-[10px] font-black ${d.status_code === 'FULLY_PUBLISHED' ? 'bg-emerald-100 text-emerald-800' :
-                                                            d.status_code === 'PARTIALLY_PUBLISHED' ? 'bg-indigo-100 text-indigo-800' :
-                                                                d.status_code === 'IN_PROGRESS' ? 'bg-amber-100 text-amber-800' :
-                                                                    'bg-slate-100 text-slate-500'
+                                                        d.status_code === 'PARTIALLY_PUBLISHED' ? 'bg-indigo-100 text-indigo-800' :
+                                                            d.status_code === 'IN_PROGRESS' ? 'bg-amber-100 text-amber-800' :
+                                                                'bg-slate-100 text-slate-500'
                                                         }`}>
                                                         {d.status_text}
                                                     </span>
@@ -1733,11 +1981,10 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
                                                 </td>
                                                 <td className="p-3.5 font-bold">{d.district_name_gu}</td>
                                                 <td className="p-3.5 font-bold">
-                                                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
-                                                        d.area_type === 'CORPORATION' ? 'bg-purple-100 text-purple-800' :
+                                                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${d.area_type === 'CORPORATION' ? 'bg-purple-100 text-purple-800' :
                                                         d.area_type === 'NAGARPALIKA' ? 'bg-amber-100 text-amber-800' :
-                                                        'bg-blue-100 text-blue-800'
-                                                    }`}>
+                                                            'bg-blue-100 text-blue-800'
+                                                        }`}>
                                                         {d.area_type || 'RURAL'}
                                                     </span>
                                                     {d.local_body && (
@@ -1754,7 +2001,8 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
                                                 <td className="p-3.5">
                                                     <div>
                                                         <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${d.scan_status === 'COMPLETED' ? 'bg-emerald-100 text-emerald-800' :
-                                                                d.scan_status === 'SCANNING' ? 'bg-blue-100 text-blue-800 animate-pulse' :
+                                                            d.scan_status === 'SCANNING' ? 'bg-blue-100 text-blue-800 animate-pulse' :
+                                                                (d.scan_status === 'INTERRUPTED' || d.scan_status === 'PARTIAL') ? 'bg-amber-100 text-amber-800' :
                                                                     d.scan_status === 'FAILED' ? 'bg-rose-100 text-rose-800' : 'bg-slate-100 text-slate-700'
                                                             }`}>
                                                             {d.scan_status}
@@ -1894,61 +2142,70 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
                                     <span>{isExportingExcel ? `નિકાસ ચાલુ છે (${reviewTotalCount})...` : `Export Excel (${reviewTotalCount})`}</span>
                                 </button>
 
-                            {selectedMappingIds.length > 0 ? (
-                                <div className="flex flex-wrap items-center gap-2">
-                                    <span className="text-xs font-black bg-blue-100 text-blue-900 px-3 py-1.5 rounded-xl">
-                                        📌 {selectedMappingIds.length} ગામ પસંદ કરેલ છે
-                                    </span>
-                                    <button
-                                        type="button"
-                                        disabled={isBatchProcessing}
-                                        onClick={handleApproveSelected}
-                                        className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs rounded-xl transition shadow-xs cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
-                                    >
-                                        <span>{isBatchProcessing ? '⌛' : '✅'}</span>
-                                        <span>પસંદ કરેલા મંજૂર કરો</span>
-                                    </button>
-                                    <button
-                                        type="button"
-                                        disabled={isBatchProcessing}
-                                        onClick={handleRejectSelected}
-                                        className="px-3.5 py-1.5 bg-rose-600 hover:bg-rose-500 text-white font-black text-xs rounded-xl transition shadow-xs cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
-                                    >
-                                        <span>{isBatchProcessing ? '⌛' : '❌'}</span>
-                                        <span>અસ્વીકાર</span>
-                                    </button>
-                                    <button
-                                        type="button"
-                                        disabled={isBatchProcessing || isLoadingPublishPreview}
-                                        onClick={handleOpenPublishPreview}
-                                        className="px-3.5 py-1.5 bg-blue-900 hover:bg-blue-800 text-white font-black text-xs rounded-xl transition shadow-xs cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
-                                    >
-                                        <span>{isLoadingPublishPreview ? '⌛' : '🚀'}</span>
-                                        <span>સુરક્ષિત પ્રકાશન (Publish Selected)</span>
-                                    </button>
-                                    <button
-                                        type="button"
-                                        disabled={isBatchProcessing}
-                                        onClick={handleUnpublishSelected}
-                                        className="px-3.5 py-1.5 bg-amber-600 hover:bg-amber-500 text-white font-black text-xs rounded-xl transition shadow-xs cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
-                                    >
-                                        <span>{isBatchProcessing ? '⌛' : '↩️'}</span>
-                                        <span>અપ્રકાશિત કરો (Draft)</span>
-                                    </button>
-                                    <button
-                                        type="button"
-                                        disabled={isBatchProcessing}
-                                        onClick={handleClearSelection}
-                                        className="px-2.5 py-1.5 text-slate-500 hover:text-slate-800 text-xs font-bold rounded-xl transition cursor-pointer disabled:opacity-50"
-                                    >
-                                        પસંદગી રદ
-                                    </button>
-                                </div>
-                            ) : (
-                                <div className="text-xs font-bold text-slate-400">
-                                    કોષ્ટકમાંથી ગામો પસંદ કરી નિયંત્રિત મંજૂરી અથવા પ્રકાશન કરો.
-                                </div>
-                            )}
+                                {selectedMappingIds.length > 0 ? (
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        <span className="text-xs font-black bg-blue-100 text-blue-900 px-3 py-1.5 rounded-xl">
+                                            📌 {selectedMappingIds.length} ગામ પસંદ કરેલ છે
+                                        </span>
+                                        <button
+                                            type="button"
+                                            disabled={isBatchProcessing}
+                                            onClick={handleApproveSelected}
+                                            className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs rounded-xl transition shadow-xs cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                                        >
+                                            <span>{isBatchProcessing ? '⌛' : '✅'}</span>
+                                            <span>પસંદ કરેલા મંજૂર કરો</span>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            disabled={isBatchProcessing}
+                                            onClick={handleRejectSelected}
+                                            className="px-3.5 py-1.5 bg-rose-600 hover:bg-rose-500 text-white font-black text-xs rounded-xl transition shadow-xs cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                                        >
+                                            <span>{isBatchProcessing ? '⌛' : '❌'}</span>
+                                            <span>અસ્વીકાર</span>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            disabled={isBatchProcessing || isLoadingPublishPreview}
+                                            onClick={handleOpenPublishPreview}
+                                            className="px-3.5 py-1.5 bg-blue-900 hover:bg-blue-800 text-white font-black text-xs rounded-xl transition shadow-xs cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                                        >
+                                            <span>{isLoadingPublishPreview ? '⌛' : '🚀'}</span>
+                                            <span>સુરક્ષિત પ્રકાશન (Publish Selected)</span>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            disabled={isBatchProcessing}
+                                            onClick={handleUnpublishSelected}
+                                            className="px-3.5 py-1.5 bg-amber-600 hover:bg-amber-500 text-white font-black text-xs rounded-xl transition shadow-xs cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                                        >
+                                            <span>{isBatchProcessing ? '⌛' : '↩️'}</span>
+                                            <span>અપ્રકાશિત કરો (Draft)</span>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            disabled={isBatchProcessing}
+                                            onClick={handleOpenBulkReassign}
+                                            className="px-3.5 py-1.5 bg-violet-600 hover:bg-violet-500 text-white font-black text-xs rounded-xl transition shadow-xs cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                                        >
+                                            <span>🔄</span>
+                                            <span>જિલ્લો/તાલુકો બદલો</span>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            disabled={isBatchProcessing}
+                                            onClick={handleClearSelection}
+                                            className="px-2.5 py-1.5 text-slate-500 hover:text-slate-800 text-xs font-bold rounded-xl transition cursor-pointer disabled:opacity-50"
+                                        >
+                                            પસંદગી રદ
+                                        </button>
+                                    </div>
+                                ) : (
+                                    <div className="text-xs font-bold text-slate-400">
+                                        કોષ્ટકમાંથી ગામો પસંદ કરી નિયંત્રિત મંજૂરી અથવા પ્રકાશન કરો.
+                                    </div>
+                                )}
                             </div>
                         </div>
 
@@ -1990,6 +2247,7 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
                                     className="w-full bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs font-bold focus:bg-white outline-none"
                                 >
                                     <option value="">-- તમામ જિલ્લા --</option>
+                                    <option value="-1">⚠️ પેન્ડિંગ / અનમેપ્ડ જિલ્લો</option>
                                     {districts.map(d => (
                                         <option key={d.id} value={d.id}>{d.name_gu} ({d.name_en})</option>
                                     ))}
@@ -2012,12 +2270,45 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
                             </div>
 
                             <div>
-                                <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">TP સ્કીમ / બોડી</label>
+                                <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">TP સ્કીમ</label>
                                 <input
                                     type="text"
                                     value={reviewFilterTpScheme}
                                     onChange={(e) => { setReviewFilterTpScheme(e.target.value); setReviewPage(1); }}
                                     placeholder="TP સ્કીમ દા.ત. 21..."
+                                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs font-bold focus:bg-white outline-none"
+                                />
+                            </div>
+
+                            <div>
+                                <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">સંસ્થા / બોડી</label>
+                                <input
+                                    type="text"
+                                    value={reviewFilterLocalBody}
+                                    onChange={(e) => { setReviewFilterLocalBody(e.target.value); setReviewPage(1); }}
+                                    placeholder="AMC / AUDA..."
+                                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs font-bold focus:bg-white outline-none"
+                                />
+                            </div>
+
+                            <div>
+                                <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">મૂળ PDF જિલ્લો</label>
+                                <input
+                                    type="text"
+                                    value={reviewFilterRawDistrict}
+                                    onChange={(e) => { setReviewFilterRawDistrict(e.target.value); setReviewPage(1); }}
+                                    placeholder="દા.ત. AHMEDABAD"
+                                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs font-bold focus:bg-white outline-none"
+                                />
+                            </div>
+
+                            <div>
+                                <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">મૂળ PDF તાલુકો</label>
+                                <input
+                                    type="text"
+                                    value={reviewFilterRawTaluka}
+                                    onChange={(e) => { setReviewFilterRawTaluka(e.target.value); setReviewPage(1); }}
+                                    placeholder="દા.ત. DASKROI / AMC"
                                     className="w-full bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs font-bold focus:bg-white outline-none"
                                 />
                             </div>
@@ -2067,17 +2358,33 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
                                 </select>
                             </div>
 
-                            <div className="col-span-1 sm:col-span-2 md:col-span-4 lg:col-span-8">
-                                <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">શોધ (Search Village, Locality, TP Scheme, FP)</label>
+                            <div className="col-span-1 sm:col-span-2 md:col-span-4 lg:col-span-5">
+                                <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">શોધ (Village, Locality, TP Scheme, FP, અથવા PDF પાનું નં.)</label>
                                 <input
                                     type="text"
                                     value={reviewSearch}
                                     onChange={(e) => { setReviewSearch(e.target.value); setReviewPage(1); }}
-                                    placeholder="ગામ / વિસ્તાર / TP સ્કીમ / સર્વે નંબર શોધો..."
+                                    placeholder="ગામ / વિસ્તાર / TP સ્કીમ / સર્વે / પાનું નં. (દા.ત. 503)..."
                                     className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold focus:bg-white outline-none"
                                 />
                             </div>
                         </div>
+
+                        {lastBulkBatch && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 bg-violet-50 border border-violet-200 rounded-2xl px-4 py-2.5 text-xs">
+                                <div className="font-bold text-violet-950">
+                                    🔄 છેલ્લું બલ્ક અસાઇનમેન્ટ: <span className="font-mono font-black">{lastBulkBatch.batch_id}</span> ({lastBulkBatch.updated_count} રેકોર્ડ્સ)
+                                </div>
+                                <button
+                                    type="button"
+                                    disabled={isRollingBackBatch}
+                                    onClick={handleRollbackLastBulkBatch}
+                                    className="px-3 py-1 bg-rose-600 hover:bg-rose-500 text-white font-black rounded-xl text-xs cursor-pointer disabled:opacity-50"
+                                >
+                                    {isRollingBackBatch ? 'પૂર્વવત થાય છે...' : '↩️ બલ્ક બેચ Undo કરો'}
+                                </button>
+                            </div>
+                        )}
                     </div>
 
                     {/* Mappings Table */}
@@ -2160,7 +2467,12 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
                                                     </td>
                                                     <td className="p-3.5 font-bold">
                                                         <div>{m.taluka_name_gu || m.raw_taluka_name}</div>
-                                                        <div className="text-[10px] text-slate-600">{m.district_name_gu}</div>
+                                                        <div className="text-[10px] text-slate-600 flex items-center gap-1">
+                                                            <span>{m.district_name_gu || 'અજ્ઞાત'}</span>
+                                                            {!m.district_id && (
+                                                                <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[9px] font-black">પેન્ડિંગ જિલ્લો</span>
+                                                            )}
+                                                        </div>
                                                         {(m.raw_district_name || m.raw_taluka_name) && (
                                                             <div className="text-[9px] text-slate-400 font-mono mt-0.5" title="મૂળ PDF જિલ્લો / તાલુકો">
                                                                 PDF: {m.raw_district_name || '-'} / {m.raw_taluka_name || '-'}
@@ -2173,11 +2485,10 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
                                                         )}
                                                     </td>
                                                     <td className="p-3.5 font-bold">
-                                                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
-                                                            m.area_type === 'CORPORATION' ? 'bg-purple-100 text-purple-800' :
+                                                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${m.area_type === 'CORPORATION' ? 'bg-purple-100 text-purple-800' :
                                                             m.area_type === 'NAGARPALIKA' ? 'bg-amber-100 text-amber-800' :
-                                                            'bg-blue-100 text-blue-800'
-                                                        }`}>
+                                                                'bg-blue-100 text-blue-800'
+                                                            }`}>
                                                             {m.area_type || 'RURAL'}
                                                         </span>
                                                         <div className="text-[11px] text-slate-600 mt-1">{m.category_name_gu}</div>
@@ -2193,7 +2504,7 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
                                                     </td>
                                                     <td className="p-3.5">
                                                         <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${m.detection_confidence === 'HIGH' ? 'bg-emerald-100 text-emerald-800' :
-                                                                m.detection_confidence === 'MEDIUM' ? 'bg-amber-100 text-amber-800' : 'bg-rose-100 text-rose-800'
+                                                            m.detection_confidence === 'MEDIUM' ? 'bg-amber-100 text-amber-800' : 'bg-rose-100 text-rose-800'
                                                             }`}>
                                                             {m.detection_confidence}
                                                         </span>
@@ -2206,8 +2517,8 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
                                                     </td>
                                                     <td className="p-3.5">
                                                         <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${m.approval_status === 'Approved' ? 'bg-emerald-100 text-emerald-800' :
-                                                                m.approval_status === 'Auto-detected' ? 'bg-blue-100 text-blue-800' :
-                                                                    m.approval_status === 'Rejected' ? 'bg-rose-100 text-rose-800' : 'bg-amber-100 text-amber-800'
+                                                            m.approval_status === 'Auto-detected' ? 'bg-blue-100 text-blue-800' :
+                                                                m.approval_status === 'Rejected' ? 'bg-rose-100 text-rose-800' : 'bg-amber-100 text-amber-800'
                                                             }`}>
                                                             {m.approval_status}
                                                         </span>
@@ -2292,15 +2603,26 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
                                                             </button>
                                                         )}
                                                         {m.approval_status === 'Approved' && !m.is_published && (
-                                                            <button
-                                                                type="button"
-                                                                disabled={processingActionId === m.id || isBatchProcessing}
-                                                                onClick={() => handlePublishSingleMapping(m)}
-                                                                className="px-2 py-1 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 rounded-lg text-xs font-bold transition cursor-pointer disabled:opacity-40"
-                                                                title="સુરક્ષિત પ્રકાશન કરો (Publish to Help Center)"
-                                                            >
-                                                                {processingActionId === m.id ? '⌛' : '🚀'}
-                                                            </button>
+                                                            <>
+                                                                <button
+                                                                    type="button"
+                                                                    disabled={processingActionId === m.id || isBatchProcessing}
+                                                                    onClick={() => handleRevertApprovalMapping(m)}
+                                                                    className="px-2 py-1 bg-amber-50 text-amber-800 hover:bg-amber-100 rounded-lg text-xs font-bold transition cursor-pointer disabled:opacity-40"
+                                                                    title="મંજૂરી પૂર્વવત કરો (Revert to Pending Review)"
+                                                                >
+                                                                    ↩️
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    disabled={processingActionId === m.id || isBatchProcessing}
+                                                                    onClick={() => handlePublishSingleMapping(m)}
+                                                                    className="px-2 py-1 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 rounded-lg text-xs font-bold transition cursor-pointer disabled:opacity-40"
+                                                                    title="સુરક્ષિત પ્રકાશન કરો (Publish to Help Center)"
+                                                                >
+                                                                    {processingActionId === m.id ? '⌛' : '🚀'}
+                                                                </button>
+                                                            </>
                                                         )}
                                                         {m.is_published && (
                                                             <button
@@ -2941,12 +3263,11 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
                                         {auditTrailData.audit_logs.map(log => (
                                             <div key={log.id} className="bg-white p-3 rounded-xl border border-slate-200 shadow-2xs space-y-1">
                                                 <div className="flex items-center justify-between">
-                                                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
-                                                        log.action === 'PUBLISHED' ? 'bg-blue-100 text-blue-900' :
+                                                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${log.action === 'PUBLISHED' ? 'bg-blue-100 text-blue-900' :
                                                         log.action === 'APPROVED' ? 'bg-emerald-100 text-emerald-900' :
-                                                        log.action === 'REJECTED' ? 'bg-rose-100 text-rose-900' :
-                                                        'bg-amber-100 text-amber-900'
-                                                    }`}>
+                                                            log.action === 'REJECTED' ? 'bg-rose-100 text-rose-900' :
+                                                                'bg-amber-100 text-amber-900'
+                                                        }`}>
                                                         {log.action}
                                                     </span>
                                                     <span className="text-[11px] text-slate-400">
@@ -3039,7 +3360,7 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
                                             {manualAssignMapping.is_published ? 'પ્રકાશિત ✓' : 'અપ્રકાશિત (Draft)'}
                                         </span>
                                         <span className="text-slate-600">
-                                            વર્તમાન માસ્ટર: <strong>{manualAssignMapping.taluka_id ? (manualAssignMapping.taluka_name_gu || `#${manualAssignMapping.taluka_id}`) : 'અસાઇન નથી'}</strong> / <strong>{manualAssignMapping.village_id ? (manualAssignMapping.village_name_gu || `#${manualAssignMapping.village_id}`) : 'અસાઇન નથી'}</strong>
+                                            વર્તમાન માસ્ટર: <strong>{manualAssignMapping.district_id ? (manualAssignMapping.district_name_gu || `#${manualAssignMapping.district_id}`) : 'જિલ્લો અસાઇન નથી'}</strong> / <strong>{manualAssignMapping.taluka_id ? (manualAssignMapping.taluka_name_gu || `#${manualAssignMapping.taluka_id}`) : 'તાલુકો અસાઇન નથી'}</strong> / <strong>{manualAssignMapping.village_id ? (manualAssignMapping.village_name_gu || `#${manualAssignMapping.village_id}`) : 'ગામ અસાઇન નથી'}</strong>
                                         </span>
                                     </div>
                                 </div>
@@ -3048,11 +3369,10 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
                                 {manualAssignFeedback && (
                                     <div
                                         role="alert"
-                                        className={`p-3 rounded-xl text-xs font-bold border ${
-                                            manualAssignFeedback.type === 'success'
-                                                ? 'bg-emerald-50 text-emerald-900 border-emerald-200'
-                                                : 'bg-rose-50 text-rose-900 border-rose-200'
-                                        }`}
+                                        className={`p-3 rounded-xl text-xs font-bold border ${manualAssignFeedback.type === 'success'
+                                            ? 'bg-emerald-50 text-emerald-900 border-emerald-200'
+                                            : 'bg-rose-50 text-rose-900 border-rose-200'
+                                            }`}
                                     >
                                         {manualAssignFeedback.text}
                                     </div>
@@ -3062,15 +3382,35 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
                                 <form onSubmit={handleSaveManualAssign} className="space-y-3">
                                     <div>
                                         <label className="block text-xs font-bold text-slate-700 mb-1">
-                                            માસ્ટર તાલુકો પસંદ કરો (જિલ્લો: {manualAssignMapping.district_name_gu || manualAssignMapping.district_id})
+                                            માસ્ટર જિલ્લો પસંદ કરો (વહીવટી જિલ્લો બદલી શકાય છે)
+                                        </label>
+                                        <select
+                                            value={manualAssignDistrictId}
+                                            onChange={e => handleManualDistrictChange(e.target.value)}
+                                            className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-900 bg-white focus:outline-none focus:border-blue-600"
+                                        >
+                                            <option value="">-- માસ્ટર જિલ્લો પસંદ કરો --</option>
+                                            {districts.map(d => (
+                                                <option key={d.id} value={d.id}>
+                                                    {d.name_gu} ({d.name_en || d.id})
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </div>
+
+                                    <div>
+                                        <label className="block text-xs font-bold text-slate-700 mb-1">
+                                            માસ્ટર તાલુકો પસંદ કરો
                                         </label>
                                         <select
                                             value={manualAssignTalukaId}
                                             onChange={e => handleManualTalukaChange(e.target.value)}
-                                            disabled={manualAssignMapping.is_published}
+                                            disabled={!manualAssignDistrictId}
                                             className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-900 bg-white focus:outline-none focus:border-blue-600 disabled:bg-slate-100"
                                         >
-                                            <option value="">-- માસ્ટર તાલુકો પસંદ કરો (કોઈ ઓટો-પસંદગી નહીં) --</option>
+                                            <option value="">
+                                                {manualAssignDistrictId ? '-- માસ્ટર તાલુકો પસંદ કરો (વૈકલ્પિક) --' : '-- પહેલા માસ્ટર જિલ્લો પસંદ કરો --'}
+                                            </option>
                                             {manualAssignTalukas.map(t => (
                                                 <option key={t.id} value={t.id}>
                                                     {t.name_gu} ({t.name_en || t.id})
@@ -3086,7 +3426,7 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
                                         <select
                                             value={manualAssignVillageId}
                                             onChange={e => { setManualAssignVillageId(e.target.value); setManualAssignFeedback(null); }}
-                                            disabled={!manualAssignTalukaId || manualAssignMapping.is_published}
+                                            disabled={!manualAssignTalukaId}
                                             className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-900 bg-white focus:outline-none focus:border-blue-600 disabled:bg-slate-100"
                                         >
                                             <option value="">
@@ -3106,16 +3446,15 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
                                             type="text"
                                             value={manualAssignNotes}
                                             onChange={e => setManualAssignNotes(e.target.value)}
-                                            disabled={manualAssignMapping.is_published}
                                             placeholder="દા.ત. PDF પાના મુજબ ચકાસેલ..."
-                                            className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs text-slate-900 focus:outline-none focus:border-blue-600 disabled:bg-slate-100"
+                                            className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs text-slate-900 focus:outline-none focus:border-blue-600"
                                         />
                                     </div>
 
                                     <div className="flex flex-wrap items-center gap-2 pt-1">
                                         <button
                                             type="submit"
-                                            disabled={isSavingManualAssign || isUndoingManualAssign || manualAssignMapping.is_published}
+                                            disabled={isSavingManualAssign || isUndoingManualAssign}
                                             className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-black cursor-pointer disabled:opacity-40 transition"
                                         >
                                             {isSavingManualAssign ? 'સાચવાઈ રહ્યું છે...' : '✓ મેન્યુઅલ અસાઇનમેન્ટ સાચવો'}
@@ -3123,7 +3462,7 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
                                         <button
                                             type="button"
                                             onClick={handleUndoManualAssign}
-                                            disabled={isSavingManualAssign || isUndoingManualAssign || manualAssignMapping.is_published}
+                                            disabled={isSavingManualAssign || isUndoingManualAssign}
                                             className="px-4 py-2 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 text-xs font-black cursor-pointer disabled:opacity-40 transition"
                                         >
                                             {isUndoingManualAssign ? 'પૂર્વવત થાય છે...' : '↩ છેલ્લું અસાઇનમેન્ટ Undo કરો'}
@@ -3193,6 +3532,66 @@ export const AdminJantriPanel = ({ token, refreshTrigger }) => {
                             </button>
                         </div>
                     </div>
+                </div>
+            )}
+
+            {/* BULK REASSIGN MODAL (Selected Review Rows -> New District / Taluka) */}
+            {isBulkReassignOpen && (
+                <div className="fixed inset-0 z-[150] bg-slate-900/60 flex items-center justify-center p-4">
+                    <form onSubmit={handleSubmitBulkReassign} className="bg-white rounded-[24px] max-w-md w-full p-6 space-y-4 shadow-2xl border border-slate-200">
+                        <div>
+                            <h3 className="text-base font-black text-slate-900">🔄 પસંદ કરેલ {selectedMappingIds.length} મેપિંગ્સનો જિલ્લો/તાલુકો બદલો</h3>
+                            <p className="text-xs text-slate-500 mt-1">મૂળ PDF નામો (raw_district/raw_taluka) અને પાના રેન્જ યથાવત રહેશે. માત્ર વર્તમાન વહીવટી વર્ગીકરણ બદલાશે.</p>
+                        </div>
+                        <div>
+                            <label className="block text-xs font-bold text-slate-700 mb-1">લક્ષ્ય જિલ્લો (Target District) *</label>
+                            <select
+                                required
+                                value={bulkReassignDistrictId}
+                                onChange={e => handleBulkReassignDistrictChange(e.target.value)}
+                                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 bg-white"
+                            >
+                                <option value="">-- લક્ષ્ય જિલ્લો પસંદ કરો --</option>
+                                {districts.map(d => (
+                                    <option key={d.id} value={d.id}>{d.name_gu} ({d.name_en || d.id})</option>
+                                ))}
+                            </select>
+                        </div>
+                        <div>
+                            <label className="block text-xs font-bold text-slate-700 mb-1">લક્ષ્ય તાલુકો (Target Taluka — વૈકલ્પિક)</label>
+                            <select
+                                value={bulkReassignTalukaId}
+                                onChange={e => handleBulkReassignTalukaChange(e.target.value)}
+                                disabled={!bulkReassignDistrictId}
+                                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 bg-white disabled:bg-slate-100"
+                            >
+                                <option value="">-- માત્ર જિલ્લો બદલો / તાલુકો વૈકલ્પિક --</option>
+                                {bulkReassignTalukas.map(t => (
+                                    <option key={t.id} value={t.id}>{t.name_gu} ({t.name_en || t.id})</option>
+                                ))}
+                            </select>
+                        </div>
+                        <div>
+                            <label className="block text-xs font-bold text-slate-700 mb-1">લક્ષ્ય ગામ / વિસ્તાર (Target Village — વૈકલ્પિક)</label>
+                            <select
+                                value={bulkReassignVillageId}
+                                onChange={e => setBulkReassignVillageId(e.target.value)}
+                                disabled={!bulkReassignTalukaId}
+                                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 bg-white disabled:bg-slate-100"
+                            >
+                                <option value="">-- ગામ મૂળ રાખો / પસંદગી વૈકલ્પિક --</option>
+                                {bulkReassignVillages.map(v => (
+                                    <option key={v.id} value={v.id}>{v.name_gu} ({v.name_en || v.id})</option>
+                                ))}
+                            </select>
+                        </div>
+                        <div className="flex justify-end gap-2 pt-2">
+                            <button type="button" onClick={() => setIsBulkReassignOpen(false)} className="px-4 py-2 bg-slate-100 text-slate-700 rounded-xl text-xs font-bold cursor-pointer">રદ કરો</button>
+                            <button type="submit" disabled={isSavingBulkReassign || !bulkReassignDistrictId} className="px-4 py-2 bg-violet-600 hover:bg-violet-700 text-white rounded-xl text-xs font-black cursor-pointer disabled:opacity-50">
+                                {isSavingBulkReassign ? 'સાચવાઈ રહ્યું છે...' : '✓ બલ્ક અપડેટ કરો'}
+                            </button>
+                        </div>
+                    </form>
                 </div>
             )}
 

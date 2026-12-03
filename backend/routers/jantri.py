@@ -29,7 +29,9 @@ from backend.services.auth_service import get_jantri_publisher_user
 from backend.services.jantri_scanner import (
     start_async_jantri_scan,
     generate_village_pdf_slice,
-    resolve_or_create_village
+    resolve_or_create_village,
+    get_resumable_start_page,
+    clear_document_scan_checkpoints,
 )
 
 logger = logging.getLogger("backend.jantri")
@@ -434,24 +436,30 @@ def get_local_body_areas(
 @router.get("/districts")
 def get_jantri_districts(
     area_type: Optional[str] = Query(None),
-    all_districts: bool = Query(True, alias="all"),
-    published_only: bool = Query(False),
+    category_code: Optional[str] = Query(None),
+    category_id: Optional[int] = Query(None),
+    all_districts: Optional[bool] = Query(None, alias="all"),
+    published_only: Optional[bool] = Query(None),
     db: Session = Depends(database.get_db)
 ):
     """
-    Returns list of Gujarat districts with published document indicators.
-    When published_only=True (or all=false), returns ONLY districts with:
-    - valid uploaded & COMPLETED JantriDocument
-    - Approved & published mappings
-    - required category availability enabled
-    - active, non-deleted district/taluka/village masters
+    Returns Gujarat districts with published Jantri availability.
+    By default (and whenever published_only=True or all!=true), returns ONLY distinct active
+    districts having at least one approved, published, category-enabled mapping on a COMPLETED
+    document matching area_type and (when specified) category_code / category_id.
+    Only explicit ?all=true (without published_only=true) returns all master districts for admin metadata.
     """
     from backend.services import jantri_master
+
+    show_all = bool(all_districts is True and published_only is not True)
+    only_published = not show_all
 
     pub_filters = [
         models.JantriVillageMapping.is_published == True,
         models.JantriVillageMapping.approval_status == "Approved",
         models.JantriDocument.scan_status == "COMPLETED",
+        models.JantriDistrict.is_active == True,
+        models.JantriDistrict.is_deleted == False,
         or_(
             models.JantriVillageMapping.taluka_id == None,
             and_(
@@ -468,8 +476,12 @@ def get_jantri_districts(
             ),
         ),
     ]
-    if area_type and area_type != "ALL":
-        pub_filters.append(models.JantriVillageMapping.area_type == area_type)
+    if area_type and area_type.upper() != "ALL":
+        pub_filters.append(models.JantriVillageMapping.area_type == area_type.upper())
+    if category_code and category_code.strip().upper() != "ALL":
+        pub_filters.append(func.upper(models.JantriCategory.code) == category_code.strip().upper())
+    if category_id is not None:
+        pub_filters.append(models.JantriVillageMapping.category_id == category_id)
 
     rows = db.query(
         models.JantriVillageMapping.district_id,
@@ -478,6 +490,8 @@ def get_jantri_districts(
         func.count(models.JantriVillageMapping.id),
     ).join(
         models.JantriDocument, models.JantriVillageMapping.document_id == models.JantriDocument.id
+    ).join(
+        models.JantriDistrict, models.JantriVillageMapping.district_id == models.JantriDistrict.id
     ).outerjoin(
         models.JantriCategory, models.JantriVillageMapping.category_id == models.JantriCategory.id
     ).outerjoin(
@@ -501,29 +515,40 @@ def get_jantri_districts(
     query = db.query(models.JantriDistrict).filter(
         models.JantriDistrict.is_active == True,
         models.JantriDistrict.is_deleted == False
-    ).order_by(models.JantriDistrict.name_gu)
-    if published_only or not all_districts:
-        query = query.filter(models.JantriDistrict.id.in_(list(published_counts.keys())))
+    ).distinct().order_by(models.JantriDistrict.name_gu, models.JantriDistrict.id)
+
+    if only_published:
+        published_ids = [did for did, cnt in published_counts.items() if cnt > 0]
+        if not published_ids:
+            return []
+        query = query.filter(models.JantriDistrict.id.in_(published_ids))
 
     districts = query.all()
-
-    return [
-        {
+    seen_ids = set()
+    result = []
+    for d in districts:
+        if d.id in seen_ids:
+            continue
+        seen_ids.add(d.id)
+        cnt = published_counts.get(d.id, 0)
+        if only_published and cnt <= 0:
+            continue
+        result.append({
             "id": d.id,
             "name_gu": d.name_gu,
             "name_en": d.name_en or d.name_gu,
             "code": d.code,
-            "has_published_data": bool(d.id in published_counts and published_counts[d.id] > 0),
-            "published_villages_count": published_counts.get(d.id, 0)
-        }
-        for d in districts
-    ]
+            "has_published_data": cnt > 0,
+            "published_villages_count": cnt,
+        })
+    return result
 
 
 @router.get("/talukas")
 def get_jantri_talukas(
     district_id: int = Query(...),
     area_type: Optional[str] = Query(None),
+    category_code: Optional[str] = Query(None),
     all_talukas: bool = Query(True, alias="all"),
     published_only: bool = Query(False),
     db: Session = Depends(database.get_db)
@@ -543,6 +568,8 @@ def get_jantri_talukas(
     ]
     if area_type and area_type != "ALL":
         filter_args.append(models.JantriVillageMapping.area_type == area_type)
+    if category_code and category_code.strip().upper() != "ALL":
+        filter_args.append(func.upper(models.JantriCategory.code) == category_code.strip().upper())
 
     rows = db.query(
         models.JantriVillageMapping.taluka_id,
@@ -620,6 +647,7 @@ def get_jantri_villages(
     taluka_id: str = Query(...),
     district_id: Optional[int] = Query(None),
     area_type: Optional[str] = Query(None),
+    category_code: Optional[str] = Query(None),
     all_villages: bool = Query(False, alias="all"),
     db: Session = Depends(database.get_db)
 ):
@@ -646,6 +674,8 @@ def get_jantri_villages(
             filter_args.append(models.JantriVillageMapping.district_id == district_id)
         if area_type and area_type != "ALL":
             filter_args.append(models.JantriVillageMapping.area_type == area_type)
+        if category_code and category_code.strip().upper() != "ALL":
+            filter_args.append(func.upper(models.JantriCategory.code) == category_code.strip().upper())
 
         rows = db.query(
             models.JantriVillageMapping,
@@ -702,10 +732,20 @@ def get_jantri_villages(
     if area_type and area_type != "ALL":
         filter_args.append(models.JantriVillageMapping.area_type == area_type)
 
+    vil_q = db.query(distinct(models.JantriVillageMapping.village_id)).join(
+        models.JantriDocument, models.JantriVillageMapping.document_id == models.JantriDocument.id
+    ).outerjoin(
+        models.JantriCategory, models.JantriVillageMapping.category_id == models.JantriCategory.id
+    ).filter(
+        *filter_args,
+        models.JantriVillageMapping.approval_status == "Approved",
+        models.JantriDocument.scan_status == "COMPLETED",
+    )
+    if category_code and category_code.strip().upper() != "ALL":
+        vil_q = vil_q.filter(func.upper(models.JantriCategory.code) == category_code.strip().upper())
+
     published_vil_ids = [
-        v[0] for v in db.query(distinct(models.JantriVillageMapping.village_id)).filter(
-            *filter_args
-        ).all() if v[0]
+        v[0] for v in vil_q.all() if v[0]
     ]
 
     query = db.query(models.JantriVillage).join(
@@ -1070,18 +1110,8 @@ def get_jantri_pdf_slice(
         raise HTTPException(status_code=404, detail="Jantri mapping not found.")
 
     doc = mapping.document
-    if not doc or not doc.file_path or not os.path.exists(doc.file_path):
-        raise HTTPException(status_code=404, detail="Original Jantri PDF document file not found on server.")
 
-    # Page slice bounds validation
-    total_pages = doc.total_pages or 0
-    start_page = mapping.pdf_start_page
-    end_page = mapping.pdf_end_page
-    if start_page is None or end_page is None or start_page < 1 or end_page < start_page:
-        raise HTTPException(status_code=400, detail="Invalid page range for mapping.")
-    if total_pages > 0 and end_page > total_pages:
-        raise HTTPException(status_code=400, detail="Page range exceeds document total pages.")
-
+    # Validate caller authorization and publication status BEFORE checking filesystem paths
     is_admin = check_is_admin_request(request, token, db)
     if not is_admin:
         if not mapping.is_published:
@@ -1094,7 +1124,7 @@ def get_jantri_pdf_slice(
                 status_code=403,
                 detail="આ જંત્રી મેપિંગ મંજૂર થયેલ નથી."
             )
-        if doc.scan_status != "COMPLETED":
+        if not doc or doc.scan_status != "COMPLETED":
             raise HTTPException(
                 status_code=403,
                 detail="દસ્તાવેજ પ્રક્રિયા પૂર્ણ થયેલ નથી."
@@ -1118,6 +1148,18 @@ def get_jantri_pdf_slice(
                     raise HTTPException(status_code=400, detail="Rural mapping missing taluka name.")
                 if not mapping.raw_village_name or not mapping.raw_village_name.strip():
                     raise HTTPException(status_code=400, detail="Rural mapping missing village name.")
+
+    if not doc or not doc.file_path or not os.path.exists(doc.file_path):
+        raise HTTPException(status_code=404, detail="Original Jantri PDF document file not found on server.")
+
+    # Page slice bounds validation
+    total_pages = doc.total_pages or 0
+    start_page = mapping.pdf_start_page
+    end_page = mapping.pdf_end_page
+    if start_page is None or end_page is None or start_page < 1 or end_page < start_page:
+        raise HTTPException(status_code=400, detail="Invalid page range for mapping.")
+    if total_pages > 0 and end_page > total_pages:
+        raise HTTPException(status_code=400, detail="Page range exceeds document total pages.")
 
     # Slice cache path: backend/uploads/jantri_slices/slice_{mapping_id}_{start}_{end}.pdf
     slice_filename = f"slice_{mapping.id}_{mapping.pdf_start_page}_{mapping.pdf_end_page}.pdf"
@@ -1345,9 +1387,13 @@ def admin_get_scan_status(
         "document_id": job.document_id,
         "status": job.status,
         "current_page": job.current_page,
+        "last_checkpoint_page": getattr(job, "last_checkpoint_page", 0) or 0,
+        "resumed_from_page": getattr(job, "resumed_from_page", 0) or 0,
         "total_pages": job.total_pages,
         "progress_percent": job.progress_percent,
         "detected_villages_count": job.detected_villages_count,
+        "worker_id": getattr(job, "worker_id", None),
+        "heartbeat_at": getattr(job, "heartbeat_at", None),
         "error_message": job.error_message,
         "started_at": job.started_at,
         "completed_at": job.completed_at
@@ -1397,6 +1443,7 @@ def admin_list_documents(
             "latest_job_id": latest_job.job_id if latest_job else None,
             "latest_job_status": latest_job.status if latest_job else d.scan_status,
             "latest_job_progress": latest_job.progress_percent if latest_job else 0,
+            "last_checkpoint_page": (getattr(latest_job, "last_checkpoint_page", 0) or 0) if latest_job else 0,
             "error_message": latest_job.error_message if latest_job else None,
             "created_at": d.created_at
         })
@@ -1475,6 +1522,9 @@ def _build_review_query(
     area_type: Optional[str] = None,
     local_body: Optional[str] = None,
     tp_scheme: Optional[str] = None,
+    raw_district: Optional[str] = None,
+    raw_taluka: Optional[str] = None,
+    raw_village: Optional[str] = None,
     confidence_filter: Optional[str] = None,
     search: Optional[str] = None,
 ):
@@ -1482,9 +1532,13 @@ def _build_review_query(
 
     if document_id:
         query = query.filter(models.JantriVillageMapping.document_id == document_id)
-    if district_id:
+    if district_id == -1:
+        query = query.filter(models.JantriVillageMapping.district_id == None)
+    elif district_id:
         query = query.filter(models.JantriVillageMapping.district_id == district_id)
-    if taluka_id:
+    if taluka_id == -1:
+        query = query.filter(models.JantriVillageMapping.taluka_id == None)
+    elif taluka_id:
         query = query.filter(models.JantriVillageMapping.taluka_id == taluka_id)
     if village_id:
         query = query.filter(models.JantriVillageMapping.village_id == village_id)
@@ -1496,6 +1550,12 @@ def _build_review_query(
         query = query.filter(models.JantriVillageMapping.local_body.ilike(f"%{local_body}%"))
     if tp_scheme:
         query = query.filter(models.JantriVillageMapping.tp_scheme.ilike(f"%{tp_scheme}%"))
+    if raw_district and raw_district.strip():
+        query = query.filter(models.JantriVillageMapping.raw_district_name.ilike(f"%{raw_district.strip()}%"))
+    if raw_taluka and raw_taluka.strip():
+        query = query.filter(models.JantriVillageMapping.raw_taluka_name.ilike(f"%{raw_taluka.strip()}%"))
+    if raw_village and raw_village.strip():
+        query = query.filter(models.JantriVillageMapping.raw_village_name.ilike(f"%{raw_village.strip()}%"))
     if confidence_filter and confidence_filter != "ALL":
         query = query.filter(models.JantriVillageMapping.detection_confidence == confidence_filter)
 
@@ -1510,8 +1570,17 @@ def _build_review_query(
             query = query.filter(models.JantriVillageMapping.approval_status == status_filter)
 
     if search and search.strip():
-        variants = get_search_variants(search.strip())
+        search_clean = search.strip()
+        variants = get_search_variants(search_clean)
         conditions = []
+        if search_clean.isdigit():
+            p_num = int(search_clean)
+            conditions.append(
+                and_(
+                    models.JantriVillageMapping.pdf_start_page <= p_num,
+                    models.JantriVillageMapping.pdf_end_page >= p_num,
+                )
+            )
         for v in variants:
             s_like = f"%{v}%"
             conditions.extend([
@@ -1556,6 +1625,9 @@ def admin_review_mappings(
     area_type: Optional[str] = Query(None),
     local_body: Optional[str] = Query(None),
     tp_scheme: Optional[str] = Query(None),
+    raw_district: Optional[str] = Query(None),
+    raw_taluka: Optional[str] = Query(None),
+    raw_village: Optional[str] = Query(None),
     confidence_filter: Optional[str] = Query(None, alias="confidence"),
     search: Optional[str] = Query(None),
     page: int = Query(1, ge=1),
@@ -1565,8 +1637,8 @@ def admin_review_mappings(
 ):
     """
     Admin: Paginated review list of detected village mappings with validation details and summary stats.
-    Supports filtering by District, Taluka, Village, Category, Area Type, Local Body, TP Scheme, Confidence, Status,
-    and bilingual Gujarati/English search.
+    Supports filtering by District, Taluka, Village, Category, Area Type, Local Body, TP Scheme,
+    raw PDF District/Taluka/Village, Confidence, Status, and bilingual/page-number search.
     """
     query = _build_review_query(
         db,
@@ -1579,6 +1651,9 @@ def admin_review_mappings(
         area_type=area_type,
         local_body=local_body,
         tp_scheme=tp_scheme,
+        raw_district=raw_district,
+        raw_taluka=raw_taluka,
+        raw_village=raw_village,
         confidence_filter=confidence_filter,
         search=search,
     )
@@ -1594,9 +1669,13 @@ def admin_review_mappings(
     summary_base = db.query(models.JantriVillageMapping)
     if document_id:
         summary_base = summary_base.filter(models.JantriVillageMapping.document_id == document_id)
-    if district_id:
+    if district_id == -1:
+        summary_base = summary_base.filter(models.JantriVillageMapping.district_id == None)
+    elif district_id:
         summary_base = summary_base.filter(models.JantriVillageMapping.district_id == district_id)
-    if taluka_id:
+    if taluka_id == -1:
+        summary_base = summary_base.filter(models.JantriVillageMapping.taluka_id == None)
+    elif taluka_id:
         summary_base = summary_base.filter(models.JantriVillageMapping.taluka_id == taluka_id)
     if category_id:
         summary_base = summary_base.filter(models.JantriVillageMapping.category_id == category_id)
@@ -1606,6 +1685,12 @@ def admin_review_mappings(
         summary_base = summary_base.filter(models.JantriVillageMapping.local_body.ilike(f"%{local_body}%"))
     if tp_scheme:
         summary_base = summary_base.filter(models.JantriVillageMapping.tp_scheme.ilike(f"%{tp_scheme}%"))
+    if raw_district and raw_district.strip():
+        summary_base = summary_base.filter(models.JantriVillageMapping.raw_district_name.ilike(f"%{raw_district.strip()}%"))
+    if raw_taluka and raw_taluka.strip():
+        summary_base = summary_base.filter(models.JantriVillageMapping.raw_taluka_name.ilike(f"%{raw_taluka.strip()}%"))
+    if raw_village and raw_village.strip():
+        summary_base = summary_base.filter(models.JantriVillageMapping.raw_village_name.ilike(f"%{raw_village.strip()}%"))
 
     total_reviewed = summary_base.filter(models.JantriVillageMapping.approval_status.in_(["Approved", "Rejected"])).count()
     total_pending = summary_base.filter(models.JantriVillageMapping.approval_status.in_(["Auto-detected", "Pending Review"])).count()
@@ -1691,6 +1776,9 @@ def admin_export_review_mappings(
     area_type: Optional[str] = Query(None),
     local_body: Optional[str] = Query(None),
     tp_scheme: Optional[str] = Query(None),
+    raw_district: Optional[str] = Query(None),
+    raw_taluka: Optional[str] = Query(None),
+    raw_village: Optional[str] = Query(None),
     confidence_filter: Optional[str] = Query(None, alias="confidence"),
     search: Optional[str] = Query(None),
     db: Session = Depends(database.get_db),
@@ -1715,6 +1803,9 @@ def admin_export_review_mappings(
         area_type=area_type,
         local_body=local_body,
         tp_scheme=tp_scheme,
+        raw_district=raw_district,
+        raw_taluka=raw_taluka,
+        raw_village=raw_village,
         confidence_filter=confidence_filter,
         search=search,
     ).order_by(
@@ -1917,22 +2008,20 @@ def admin_update_mapping(
         raise HTTPException(status_code=404, detail="Mapping not found.")
 
     if payload.district_id is not None:
-        district = db.query(models.JantriDistrict).filter_by(id=payload.district_id).first()
+        district = db.query(models.JantriDistrict).filter_by(id=payload.district_id, is_deleted=False).first()
         if not district:
             raise HTTPException(status_code=400, detail="Invalid district_id.")
         mapping.district_id = payload.district_id
-        mapping.raw_district_name = district.name_gu
+        # Keep raw_district_name (original PDF text) intact per audit preservation rules
 
     if payload.taluka_id is not None:
-        taluka = db.query(models.JantriTaluka).filter_by(id=payload.taluka_id).first()
+        taluka = db.query(models.JantriTaluka).filter_by(id=payload.taluka_id, is_deleted=False).first()
         if not taluka:
             raise HTTPException(status_code=400, detail="Invalid taluka_id.")
         mapping.taluka_id = payload.taluka_id
-        mapping.raw_taluka_name = taluka.name_gu
+        # Keep raw_taluka_name / raw_district_name (original PDF text) intact
         if mapping.district_id != taluka.district_id:
             mapping.district_id = taluka.district_id
-            if taluka.district:
-                mapping.raw_district_name = taluka.district.name_gu
 
     if payload.raw_village_name is not None and payload.raw_village_name.strip():
         clean_v = payload.raw_village_name.strip()
@@ -1991,6 +2080,7 @@ def admin_update_mapping(
 
 
 class ManualAssignMasterSchema(BaseModel):
+    district_id: Optional[int] = None
     taluka_id: Optional[int] = None
     village_id: Optional[int] = None
     notes: Optional[str] = None
@@ -2008,14 +2098,15 @@ def admin_manual_assign_master(
     admin: models.User = Depends(get_admin_user),
 ):
     """
-    Admin: Manually assign Master Taluka and/or Master Village to a mapping.
-    Preserves exact PDF-extracted raw_* names, does NOT auto-approve or publish,
+    Admin: Manually assign Master District, Taluka, and/or Village to a mapping.
+    Supports cross-district administrative remapping when district_id is explicitly provided,
+    preserves exact PDF-extracted raw_* names, does NOT auto-approve or publish,
     and records full previous/new state in JantriAuditLog.
     """
-    if payload.taluka_id is None and payload.village_id is None:
+    if payload.district_id is None and payload.taluka_id is None and payload.village_id is None:
         raise HTTPException(
             status_code=400,
-            detail="At least one explicit taluka_id or village_id must be provided."
+            detail="At least one explicit district_id, taluka_id, or village_id must be provided."
         )
 
     mapping = db.query(models.JantriVillageMapping).filter_by(id=mapping_id).first()
@@ -2024,7 +2115,18 @@ def admin_manual_assign_master(
 
     was_published = bool(mapping.is_published)
 
-    target_taluka_id = payload.taluka_id if payload.taluka_id is not None else mapping.taluka_id
+    target_district_id = payload.district_id if payload.district_id is not None else mapping.district_id
+    if payload.district_id is not None:
+        dist_obj = db.query(models.JantriDistrict).filter_by(id=payload.district_id).first()
+        if not dist_obj:
+            raise HTTPException(status_code=404, detail="Master District not found.")
+        if dist_obj.is_deleted or not dist_obj.is_active:
+            raise HTTPException(status_code=400, detail="Selected Master District is inactive or deleted.")
+
+    # Clear mismatched taluka_id if district changed without explicitly choosing a taluka in the new district
+    target_taluka_id = payload.taluka_id if payload.taluka_id is not None else (
+        None if (payload.district_id is not None and payload.district_id != mapping.district_id) else mapping.taluka_id
+    )
 
     if payload.taluka_id is not None:
         tal_obj = db.query(models.JantriTaluka).filter_by(id=payload.taluka_id).first()
@@ -2032,11 +2134,14 @@ def admin_manual_assign_master(
             raise HTTPException(status_code=404, detail="Master Taluka not found.")
         if tal_obj.is_deleted or not tal_obj.is_active:
             raise HTTPException(status_code=400, detail="Selected Master Taluka is inactive or deleted.")
-        if mapping.district_id and tal_obj.district_id != mapping.district_id:
+        if target_district_id and tal_obj.district_id != target_district_id:
             raise HTTPException(
                 status_code=400,
                 detail="Selected Master Taluka belongs to a different District."
             )
+        if target_district_id is None:
+            # Resolve previously unassigned PDF district when admin selects the taluka
+            target_district_id = tal_obj.district_id
 
     if payload.village_id is not None:
         vil_obj = db.query(models.JantriVillage).filter_by(id=payload.village_id).first()
@@ -2057,13 +2162,14 @@ def admin_manual_assign_master(
 
     # Clear mismatched village_id if taluka changed without specifying a new village_id
     next_village_id = payload.village_id if payload.village_id is not None else (
-        None if (payload.taluka_id is not None and payload.taluka_id != mapping.taluka_id) else mapping.village_id
+        None if (target_taluka_id != mapping.taluka_id) else mapping.village_id
     )
     next_notes = payload.notes if payload.notes is not None else mapping.notes
 
     # Safe idempotent handling for repeated identical requests
     if (
-        target_taluka_id == mapping.taluka_id
+        target_district_id == mapping.district_id
+        and target_taluka_id == mapping.taluka_id
         and next_village_id == mapping.village_id
         and next_notes == mapping.notes
     ):
@@ -2071,6 +2177,7 @@ def admin_manual_assign_master(
             "success": True,
             "no_change": True,
             "mapping_id": mapping.id,
+            "district_id": mapping.district_id,
             "taluka_id": mapping.taluka_id,
             "village_id": mapping.village_id,
             "approval_status": mapping.approval_status,
@@ -2078,29 +2185,36 @@ def admin_manual_assign_master(
         }
 
     prev_state = {
+        "district_id": mapping.district_id,
         "taluka_id": mapping.taluka_id,
         "village_id": mapping.village_id,
         "notes": mapping.notes,
         "approval_status": mapping.approval_status,
         "is_published": bool(mapping.is_published),
+        "detection_confidence": mapping.detection_confidence,
     }
 
     now = datetime.now(timezone.utc)
+    mapping.district_id = target_district_id
     mapping.taluka_id = target_taluka_id
     mapping.village_id = next_village_id
     if payload.notes is not None:
         mapping.notes = payload.notes
+    if next_village_id is not None and mapping.detection_confidence == "LOW":
+        mapping.detection_confidence = "HIGH"
     mapping.is_published = was_published
     mapping.reviewed_by = admin.username
     mapping.reviewed_at = now
     mapping.updated_at = now
 
     new_state = {
+        "district_id": mapping.district_id,
         "taluka_id": mapping.taluka_id,
         "village_id": mapping.village_id,
         "notes": mapping.notes,
         "approval_status": mapping.approval_status,
         "is_published": bool(mapping.is_published),
+        "detection_confidence": mapping.detection_confidence,
     }
 
     record_jantri_audit_log(
@@ -2109,7 +2223,7 @@ def admin_manual_assign_master(
         mapping.document_id,
         "MANUAL_ASSIGN_MASTER",
         admin.username,
-        details=f"Manual master assignment: taluka_id={mapping.taluka_id}, village_id={mapping.village_id}",
+        details=f"Manual master assignment: district_id={mapping.district_id}, taluka_id={mapping.taluka_id}, village_id={mapping.village_id}",
         performed_by_id=admin.id,
         performed_by_role=getattr(admin, "role", None),
         previous_state=json.dumps(prev_state),
@@ -2121,8 +2235,10 @@ def admin_manual_assign_master(
         "success": True,
         "no_change": False,
         "mapping_id": mapping.id,
+        "district_id": mapping.district_id,
         "taluka_id": mapping.taluka_id,
         "village_id": mapping.village_id,
+        "raw_district_name": mapping.raw_district_name,
         "raw_taluka_name": mapping.raw_taluka_name,
         "raw_village_name": mapping.raw_village_name,
         "approval_status": mapping.approval_status,
@@ -2173,8 +2289,10 @@ def admin_undo_manual_assign(
     prev_state = json.loads(latest_log.previous_state)
     if latest_log.new_state:
         recorded_new = json.loads(latest_log.new_state)
+        dist_mismatch = ("district_id" in recorded_new and mapping.district_id != recorded_new.get("district_id"))
         if (
-            mapping.taluka_id != recorded_new.get("taluka_id")
+            dist_mismatch
+            or mapping.taluka_id != recorded_new.get("taluka_id")
             or mapping.village_id != recorded_new.get("village_id")
         ):
             raise HTTPException(
@@ -2182,8 +2300,13 @@ def admin_undo_manual_assign(
                 detail="Stale undo request: mapping state changed outside latest manual assignment."
             )
 
+    prev_dist_id = prev_state["district_id"] if "district_id" in prev_state else mapping.district_id
     prev_tal_id = prev_state.get("taluka_id")
     prev_vil_id = prev_state.get("village_id")
+    if prev_dist_id is not None:
+        d_obj = db.query(models.JantriDistrict).filter_by(id=prev_dist_id).first()
+        if not d_obj or d_obj.is_deleted or not d_obj.is_active:
+            raise HTTPException(status_code=409, detail="Cannot undo: previous Master District is inactive or deleted.")
     if prev_tal_id is not None:
         t_obj = db.query(models.JantriTaluka).filter_by(id=prev_tal_id).first()
         if not t_obj or t_obj.is_deleted or not t_obj.is_active:
@@ -2194,17 +2317,22 @@ def admin_undo_manual_assign(
             raise HTTPException(status_code=409, detail="Cannot undo: previous Master Village is inactive or deleted.")
 
     curr_state = {
+        "district_id": mapping.district_id,
         "taluka_id": mapping.taluka_id,
         "village_id": mapping.village_id,
         "notes": mapping.notes,
         "approval_status": mapping.approval_status,
         "is_published": bool(mapping.is_published),
+        "detection_confidence": mapping.detection_confidence,
     }
 
     now = datetime.now(timezone.utc)
+    mapping.district_id = prev_dist_id
     mapping.taluka_id = prev_tal_id
     mapping.village_id = prev_vil_id
     mapping.notes = prev_state.get("notes")
+    if prev_state.get("detection_confidence"):
+        mapping.detection_confidence = prev_state["detection_confidence"]
     mapping.is_published = was_published
     mapping.reviewed_by = admin.username
     mapping.reviewed_at = now
@@ -2216,7 +2344,7 @@ def admin_undo_manual_assign(
         mapping.document_id,
         "UNDO",
         admin.username,
-        details=f"Undid manual assignment audit_id={latest_log.id}; restored taluka_id={prev_tal_id}, village_id={prev_vil_id}",
+        details=f"Undid manual assignment audit_id={latest_log.id}; restored district_id={prev_dist_id}, taluka_id={prev_tal_id}, village_id={prev_vil_id}",
         performed_by_id=admin.id,
         performed_by_role=getattr(admin, "role", None),
         previous_state=json.dumps(curr_state),
@@ -2227,8 +2355,10 @@ def admin_undo_manual_assign(
     return {
         "success": True,
         "mapping_id": mapping.id,
+        "district_id": mapping.district_id,
         "taluka_id": mapping.taluka_id,
         "village_id": mapping.village_id,
+        "raw_district_name": mapping.raw_district_name,
         "raw_taluka_name": mapping.raw_taluka_name,
         "raw_village_name": mapping.raw_village_name,
         "approval_status": mapping.approval_status,
@@ -2335,6 +2465,14 @@ def admin_correct_range(
     # Resolve or create village entity only when Taluka is present (RURAL)
     village_obj = resolve_or_create_village(db, taluka, clean_village) if (taluka and eff_area_type == "RURAL") else None
 
+    # Preserve raw source PDF metadata & table details from overlapping mappings when replacing/combining
+    preserved_raw_dist = next((m.raw_district_name for m in overlapping if m.raw_district_name), None)
+    preserved_raw_tal = next((m.raw_taluka_name for m in overlapping if m.raw_taluka_name), None)
+    preserved_fp = ", ".join(dict.fromkeys(tok.strip() for m in overlapping if m.fp_number for tok in m.fp_number.split(",") if tok.strip())) or None
+    preserved_survey = ", ".join(dict.fromkeys(tok.strip() for m in overlapping if m.survey_numbers for tok in m.survey_numbers.split(",") if tok.strip())) or None
+    preserved_rates = next((m.rate_details for m in overlapping if m.rate_details), None)
+    preserved_cat_flags = next((m.category_flags for m in overlapping if m.category_flags), None)
+
     now = datetime.now(timezone.utc)
     # Process and adjust overlapping mappings
     # strictly bounded within [start_page, end_page]
@@ -2413,9 +2551,13 @@ def admin_correct_range(
         local_body=(lb_obj.name_en or lb_obj.name_gu) if lb_obj else (payload.local_body or doc.local_body),
         tp_scheme=payload.tp_scheme,
         ward_name=payload.ward_name,
+        fp_number=preserved_fp,
+        survey_numbers=preserved_survey,
+        rate_details=preserved_rates,
+        category_flags=preserved_cat_flags,
         raw_village_name=clean_village,
-        raw_taluka_name=taluka.name_gu if taluka else None,
-        raw_district_name=district.name_gu if district else (taluka.district.name_gu if taluka and taluka.district else ""),
+        raw_taluka_name=preserved_raw_tal or (taluka.name_gu if taluka else None),
+        raw_district_name=preserved_raw_dist or (district.name_gu if district else (taluka.district.name_gu if taluka and taluka.district else "")),
         category_id=doc.category_id or (3 if eff_area_type == "NAGARPALIKA" else (4 if eff_area_type == "CORPORATION" else 1)),
         pdf_start_page=payload.start_page,
         pdf_end_page=payload.end_page,
@@ -2492,13 +2634,18 @@ def admin_approve_mappings(
         if m.approval_status == "Approved":
             already_approved_ids.append(m.id)
             continue
+        prev_status = m.approval_status
         m.approval_status = "Approved"
         m.reviewed_by = admin.username
         m.reviewed_at = now
         m.updated_at = now
         record_jantri_audit_log(
             db, m.id, m.document_id, "APPROVED", admin.username,
-            f"ગામ {m.raw_village_name} (પાના {m.pdf_start_page}-{m.pdf_end_page}) મંજૂર (Approved) કરવામાં આવ્યું."
+            f"ગામ {m.raw_village_name} (પાના {m.pdf_start_page}-{m.pdf_end_page}) મંજૂર (Approved) કરવામાં આવ્યું.",
+            performed_by_id=admin.id,
+            performed_by_role=getattr(admin, "role", None),
+            previous_state=json.dumps({"approval_status": prev_status, "is_published": bool(m.is_published)}),
+            new_state=json.dumps({"approval_status": "Approved", "is_published": bool(m.is_published)}),
         )
         approved_ids.append(m.id)
 
@@ -2509,6 +2656,49 @@ def admin_approve_mappings(
         "approved_ids": approved_ids,
         "already_approved_ids": already_approved_ids,
         "failed_ids": failed_ids,
+    }
+
+
+@admin_router.post("/mapping/{mapping_id}/revert-approval")
+def admin_revert_mapping_approval(
+    mapping_id: int,
+    db: Session = Depends(database.get_db),
+    admin: models.User = Depends(get_admin_user),
+):
+    """Admin: Safely revert an unpublished Approved mapping back to Pending Review with full audit trail."""
+    mapping = db.query(models.JantriVillageMapping).filter_by(id=mapping_id).first()
+    if not mapping:
+        raise HTTPException(status_code=404, detail="Mapping not found.")
+    if mapping.is_published:
+        raise HTTPException(status_code=400, detail="પ્રકાશિત મેપિંગને પહેલા અપ્રકાશિત (Unpublish) કરો પછી જ મંજૂરી પૂર્વવત કરી શકાય.")
+    if mapping.approval_status != "Approved":
+        raise HTTPException(status_code=409, detail=f"મેપિંગ હાલમાં 'Approved' નથી (હાલની સ્થિતિ: {mapping.approval_status}).")
+
+    now = datetime.now(timezone.utc)
+    prev_state = {"approval_status": mapping.approval_status, "is_published": False}
+    mapping.approval_status = "Pending Review"
+    mapping.reviewed_by = admin.username
+    mapping.reviewed_at = now
+    mapping.updated_at = now
+    new_state = {"approval_status": "Pending Review", "is_published": False}
+    record_jantri_audit_log(
+        db,
+        mapping.id,
+        mapping.document_id,
+        "UNDO_APPROVAL",
+        admin.username,
+        details=f"ગામ {mapping.raw_village_name} (પાના {mapping.pdf_start_page}-{mapping.pdf_end_page}) ની મંજૂરી પૂર્વવત કરી Pending Review કરવામાં આવ્યું.",
+        performed_by_id=admin.id,
+        performed_by_role=getattr(admin, "role", None),
+        previous_state=json.dumps(prev_state),
+        new_state=json.dumps(new_state),
+    )
+    db.commit()
+    return {
+        "success": True,
+        "mapping_id": mapping.id,
+        "approval_status": mapping.approval_status,
+        "is_published": bool(mapping.is_published),
     }
 
 
@@ -2840,6 +3030,8 @@ def admin_get_coverage_dashboard(
 
     doc_stats = {}
     for dist_id, cat_id, doc_count, scanned_pgs in doc_rows:
+        if dist_id is None:
+            continue
         if dist_id not in doc_stats:
             doc_stats[dist_id] = {"agri_docs": 0, "non_agri_docs": 0, "total_scanned_pages": 0}
         if cat_id == 1:
@@ -2883,6 +3075,8 @@ def admin_get_coverage_dashboard(
     ).all()
     published_cats = {}
     for dist_id, cat_id, cnt in published_cat_rows:
+        if dist_id is None:
+            continue
         if dist_id not in published_cats:
             published_cats[dist_id] = set()
         if cnt > 0:
@@ -2967,46 +3161,8 @@ def admin_get_coverage_dashboard(
     }
 
 
-@admin_router.post("/retry-job/{job_id}")
-def admin_retry_job(
-    job_id: str,
-    db: Session = Depends(database.get_db),
-    admin: models.User = Depends(get_admin_user)
-):
-    """
-    Admin: Retry or resume an interrupted or failed scan job.
-    """
-    job = db.query(models.JantriScanJob).filter_by(job_id=job_id).first()
-    if not job:
-        raise HTTPException(status_code=404, detail="Scan job not found.")
-
-    doc = db.query(models.JantriDocument).filter_by(id=job.document_id).first()
-    if not doc:
-        raise HTTPException(status_code=404, detail="Associated document not found.")
-
-    new_job_id = start_async_jantri_scan(doc.id)
-    return {
-        "success": True,
-        "message": f"Scan job re-initiated for document #{doc.id}.",
-        "document_id": doc.id,
-        "old_job_id": job_id,
-        "new_job_id": new_job_id
-    }
-
-
-@admin_router.post("/retry-document/{document_id}")
-def admin_retry_document(
-    document_id: int,
-    db: Session = Depends(database.get_db),
-    admin: models.User = Depends(get_admin_user)
-):
-    """
-    Admin: Re-triggers or retries scan on a specific document.
-    """
-    doc = db.query(models.JantriDocument).filter_by(id=document_id).first()
-    if not doc:
-        raise HTTPException(status_code=404, detail="Document not found.")
-
+def _ensure_no_protected_mappings(db: Session, doc: models.JantriDocument) -> None:
+    """Raises HTTP 409 if any existing mapping on doc has approvals, publications, reviews, or audit edits."""
     existing_mappings = (
         db.query(models.JantriVillageMapping)
         .filter(models.JantriVillageMapping.document_id == doc.id)
@@ -3048,12 +3204,71 @@ def admin_retry_document(
             ),
         )
 
+
+@admin_router.post("/retry-job/{job_id}")
+def admin_retry_job(
+    job_id: str,
+    db: Session = Depends(database.get_db),
+    admin: models.User = Depends(get_admin_user)
+):
+    """
+    Admin: Retry or resume an interrupted or failed scan job from its last persisted checkpoint.
+    """
+    job = db.query(models.JantriScanJob).filter_by(job_id=job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Scan job not found.")
+
+    doc = db.query(models.JantriDocument).filter_by(id=job.document_id).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Associated document not found.")
+
+    _ensure_no_protected_mappings(db, doc)
+    clear_cp = (doc.scan_status == "COMPLETED")
+    if clear_cp:
+        clear_document_scan_checkpoints(db, doc.id)
+    resume_page = 1 if clear_cp else get_resumable_start_page(db, doc.id)
+    new_job_id = (
+        start_async_jantri_scan(doc.id, max_pages=job.max_pages)
+        if job.max_pages is not None
+        else start_async_jantri_scan(doc.id)
+    )
+    return {
+        "success": True,
+        "message": f"Scan job re-initiated for document #{doc.id}.",
+        "document_id": doc.id,
+        "old_job_id": job_id,
+        "job_id": new_job_id,
+        "new_job_id": new_job_id,
+        "resumed_from_page": resume_page,
+    }
+
+
+@admin_router.post("/retry-document/{document_id}")
+def admin_retry_document(
+    document_id: int,
+    db: Session = Depends(database.get_db),
+    admin: models.User = Depends(get_admin_user)
+):
+    """
+    Admin: Re-triggers or resumes scan on a specific document from its last persisted checkpoint.
+    """
+    doc = db.query(models.JantriDocument).filter_by(id=document_id).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+    _ensure_no_protected_mappings(db, doc)
+    clear_cp = (doc.scan_status == "COMPLETED")
+    if clear_cp:
+        clear_document_scan_checkpoints(db, doc.id)
+    resume_page = 1 if clear_cp else get_resumable_start_page(db, doc.id)
     new_job_id = start_async_jantri_scan(doc.id)
     return {
         "success": True,
         "message": f"Scan re-initiated for document #{doc.id} ({doc.title}).",
         "document_id": doc.id,
-        "job_id": new_job_id
+        "job_id": new_job_id,
+        "new_job_id": new_job_id,
+        "resumed_from_page": resume_page,
     }
 
 
@@ -3093,19 +3308,24 @@ class AreaMasterPayload(BaseModel):
 
 
 class BulkRemapPayload(BaseModel):
-    source_district_id: int
-    source_taluka_id: int
+    source_district_id: Optional[int] = None
+    source_taluka_id: Optional[int] = None
     target_district_id: int
     target_taluka_id: Optional[int] = None
     new_taluka_name_gu: Optional[str] = None
     new_taluka_name_en: Optional[str] = None
     exclude_mapping_ids: Optional[List[int]] = None
+    source_raw_district_name: Optional[str] = None
+    source_raw_taluka_name: Optional[str] = None
+    document_id: Optional[int] = None
+    unresolved_only: bool = False
 
 
 class BulkReassignIdsPayload(BaseModel):
     mapping_ids: List[int]
     target_district_id: int
-    target_taluka_id: int
+    target_taluka_id: Optional[int] = None
+    target_village_id: Optional[int] = None
 
 
 class CsvPayload(BaseModel):
@@ -3158,10 +3378,55 @@ def admin_list_talukas_master(
     search: Optional[str] = Query(None),
     include_inactive: bool = Query(True),
     deleted_filter: str = Query("ACTIVE_ONLY"),
+    include_pdf_extracted: bool = Query(False),
+    source_filter: Optional[str] = Query(None),
     db: Session = Depends(database.get_db),
     admin: models.User = Depends(get_admin_user),
 ):
-    return jantri_master.list_talukas_master(db, district_id=district_id, search=search, include_inactive=include_inactive, deleted_filter=deleted_filter)
+    return jantri_master.list_talukas_master(
+        db,
+        district_id=district_id,
+        search=search,
+        include_inactive=include_inactive,
+        deleted_filter=deleted_filter,
+        include_pdf_extracted=include_pdf_extracted,
+        source_filter=source_filter,
+    )
+
+
+class PdfTalukaMapPayload(BaseModel):
+    staging_id: Optional[int] = None
+    document_id: Optional[int] = None
+    raw_taluka_name: str
+    target_taluka_id: Optional[int] = None
+    create_new_master: bool = False
+    district_id: Optional[int] = None
+    name_gu: Optional[str] = None
+    name_en: Optional[str] = None
+
+
+@admin_router.post("/masters/talukas/map-pdf")
+def admin_map_pdf_taluka_to_master(
+    payload: PdfTalukaMapPayload,
+    db: Session = Depends(database.get_db),
+    admin: models.User = Depends(get_admin_user),
+):
+    try:
+        return jantri_master.map_pdf_taluka_to_master(
+            db,
+            admin_user=admin.username,
+            admin_user_id=admin.id,
+            staging_id=payload.staging_id,
+            document_id=payload.document_id,
+            raw_taluka_name=payload.raw_taluka_name,
+            target_taluka_id=payload.target_taluka_id,
+            create_new_master=payload.create_new_master,
+            district_id=payload.district_id,
+            name_gu=payload.name_gu,
+            name_en=payload.name_en,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @admin_router.post("/masters/talukas")
@@ -3254,7 +3519,12 @@ def admin_bulk_remap_preview(
     try:
         return jantri_master.preview_bulk_remap(
             db, payload.source_district_id, payload.source_taluka_id, payload.target_district_id,
-            payload.target_taluka_id, payload.new_taluka_name_gu, payload.new_taluka_name_en, payload.exclude_mapping_ids
+            payload.target_taluka_id, payload.new_taluka_name_gu, payload.new_taluka_name_en,
+            payload.exclude_mapping_ids,
+            source_raw_district_name=payload.source_raw_district_name,
+            source_raw_taluka_name=payload.source_raw_taluka_name,
+            document_id=payload.document_id,
+            unresolved_only=payload.unresolved_only,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -3270,7 +3540,11 @@ def admin_bulk_remap_execute(
         return jantri_master.execute_bulk_remap(
             db, payload.source_district_id, payload.source_taluka_id, payload.target_district_id,
             payload.target_taluka_id, payload.new_taluka_name_gu, payload.new_taluka_name_en,
-            payload.exclude_mapping_ids, admin.username
+            payload.exclude_mapping_ids, admin.username,
+            source_raw_district_name=payload.source_raw_district_name,
+            source_raw_taluka_name=payload.source_raw_taluka_name,
+            document_id=payload.document_id,
+            unresolved_only=payload.unresolved_only,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -3348,11 +3622,29 @@ def admin_review_bulk_reassign(
 ):
     if not payload.mapping_ids:
         raise HTTPException(status_code=400, detail="No mapping_ids provided.")
-    tgt_tal = db.query(models.JantriTaluka).filter_by(
-        id=payload.target_taluka_id, district_id=payload.target_district_id
+    tgt_dist = db.query(models.JantriDistrict).filter_by(
+        id=payload.target_district_id, is_deleted=False
     ).first()
-    if not tgt_tal:
-        raise HTTPException(status_code=400, detail="Target taluka does not belong to target district.")
+    if not tgt_dist:
+        raise HTTPException(status_code=400, detail="Invalid target district_id.")
+
+    tgt_tal = None
+    if payload.target_taluka_id is not None:
+        tgt_tal = db.query(models.JantriTaluka).filter_by(
+            id=payload.target_taluka_id, district_id=payload.target_district_id, is_deleted=False
+        ).first()
+        if not tgt_tal:
+            raise HTTPException(status_code=400, detail="Target taluka does not belong to target district.")
+
+    tgt_vil = None
+    if payload.target_village_id is not None:
+        if not tgt_tal:
+            raise HTTPException(status_code=400, detail="target_taluka_id is required when target_village_id is specified.")
+        tgt_vil = db.query(models.JantriVillage).filter_by(
+            id=payload.target_village_id, taluka_id=tgt_tal.id, is_deleted=False, is_active=True
+        ).first()
+        if not tgt_vil:
+            raise HTTPException(status_code=400, detail="Target village does not belong to target taluka or is inactive.")
 
     import uuid
     batch_id = f"SEL_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6].upper()}"
@@ -3361,19 +3653,33 @@ def admin_review_bulk_reassign(
         m = db.query(models.JantriVillageMapping).filter_by(id=mid).first()
         if not m:
             continue
-        prev = {"district_id": m.district_id, "taluka_id": m.taluka_id, "village_id": m.village_id}
-        new_vid = jantri_master._resolve_or_create_target_village(db, m.village, m.raw_village_name, tgt_tal.id) if m.village_id else None
+        prev = {"district_id": m.district_id, "taluka_id": m.taluka_id, "village_id": m.village_id, "admin_status": m.admin_status}
+        if tgt_vil:
+            new_tal_id = tgt_tal.id
+            new_vid = tgt_vil.id
+        elif tgt_tal:
+            new_tal_id = tgt_tal.id
+            new_vid = jantri_master._resolve_or_create_target_village(db, m.village, m.raw_village_name, tgt_tal.id) if m.village_id else None
+        else:
+            new_tal_id = m.taluka_id if (m.taluka and m.taluka.district_id == payload.target_district_id) else None
+            new_vid = m.village_id if new_tal_id else None
+        # Update ONLY current administrative classification; NEVER alter raw_* or is_published
         m.district_id = payload.target_district_id
-        m.taluka_id = tgt_tal.id
+        m.taluka_id = new_tal_id
         m.village_id = new_vid
         m.admin_status = "REMAPPED"
+        if tgt_vil and m.detection_confidence == "LOW":
+            prev["detection_confidence"] = "LOW"
+            m.detection_confidence = "HIGH"
         db.add(models.JantriAuditLog(
             mapping_id=m.id, document_id=m.document_id, batch_id=batch_id,
             entity_type="MAPPING", entity_id=m.id, action="BULK_REMAP",
             performed_by=admin.username,
-            details=f"Review bulk reassign to District #{payload.target_district_id}/Taluka #{tgt_tal.id}",
+            performed_by_id=admin.id,
+            performed_by_role=getattr(admin, "role", None),
+            details=f"Review bulk reassign to District #{payload.target_district_id}" + (f"/Taluka #{tgt_tal.id}" if tgt_tal else "") + (f"/Village #{tgt_vil.id}" if tgt_vil else ""),
             previous_state=json.dumps(prev),
-            new_state=json.dumps({"district_id": m.district_id, "taluka_id": m.taluka_id, "village_id": m.village_id}),
+            new_state=json.dumps({"district_id": m.district_id, "taluka_id": m.taluka_id, "village_id": m.village_id, "admin_status": m.admin_status}),
         ))
         updated += 1
     db.commit()
