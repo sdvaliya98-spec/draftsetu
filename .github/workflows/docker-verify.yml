@@ -172,7 +172,7 @@ jobs:
           set -euo pipefail
           docker images draftsetu-frontend:ci-verify
           docker image inspect draftsetu-frontend:ci-verify --format='Frontend Image Size (bytes): {{.Size}}'
-          docker run --rm draftsetu-frontend:ci-verify sh -c '
+          docker run --rm --add-host=backend:127.0.0.1 draftsetu-frontend:ci-verify sh -c '
             set -eu
             test -s /usr/share/nginx/html/index.html
             test -s /usr/share/nginx/html/logo.png
