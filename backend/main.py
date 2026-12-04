@@ -40,9 +40,9 @@ logging.basicConfig(
 logger = logging.getLogger("backend")
 START_TIME = datetime.utcnow()
 
-# Initialize Database
-models.Base.metadata.create_all(bind=database.engine)
-database.ensure_schema_up_to_date()
+# Initialize Database (serialized across processes; skipped in forked workers when Gunicorn master initialized schema)
+if os.getenv("DRAFTSETU_SCHEMA_READY") != "1":
+    database.initialize_database_schema(database.engine)
 
 from contextlib import asynccontextmanager
 

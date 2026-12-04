@@ -4,9 +4,25 @@ from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.types import TypeDecorator, TEXT
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.exc import OperationalError
 from backend.core.config import settings
+from contextlib import contextmanager
+import os
+import re
+import time
+import threading
 import logging
 import json
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None
 
 logger = logging.getLogger("backend.database")
 
@@ -74,14 +90,24 @@ else:
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
-# Immediately after opening SQLite connection, enable WAL mode
+# Immediately after opening SQLite connection, enable WAL mode safely across concurrent workers
 try:
     if "sqlite" in settings.DATABASE_URL:
-        with engine.connect() as conn:
-            conn.execute(text("PRAGMA journal_mode=WAL;"))
-            conn.execute(text("PRAGMA synchronous=NORMAL;"))
-            conn.commit()
-        logger.info("✅ SQLite WAL mode enabled")
+        for _wal_attempt in range(10):
+            try:
+                with engine.connect() as conn:
+                    current_mode = conn.execute(text("PRAGMA journal_mode;")).scalar()
+                    if str(current_mode or "").lower() != "wal":
+                        conn.execute(text("PRAGMA journal_mode=WAL;"))
+                    conn.execute(text("PRAGMA synchronous=NORMAL;"))
+                    conn.commit()
+                logger.info("✅ SQLite WAL mode enabled")
+                break
+            except OperationalError as wal_err:
+                if "locked" in str(wal_err).lower() and _wal_attempt < 9:
+                    time.sleep(0.1 * (_wal_attempt + 1))
+                    continue
+                raise
 except Exception as e:
     logger.error(f"❌ Failed to enable WAL mode: {e}")
 
@@ -105,9 +131,137 @@ def get_db():
     finally:
         db.close()
 
-def ensure_schema_up_to_date(target_engine=None):
+_SCHEMA_THREAD_LOCKS_GUARD = threading.Lock()
+_SCHEMA_THREAD_LOCKS: dict[str, threading.Lock] = {}
+DEFAULT_MIGRATION_LOCK_TIMEOUT_SECONDS = float(os.getenv("DB_MIGRATION_LOCK_TIMEOUT_SECONDS", "120"))
+
+
+def _get_thread_lock_for_key(key: str) -> threading.Lock:
+    with _SCHEMA_THREAD_LOCKS_GUARD:
+        lock = _SCHEMA_THREAD_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _SCHEMA_THREAD_LOCKS[key] = lock
+        return lock
+
+
+@contextmanager
+def _schema_migration_lock(db_engine, timeout_seconds: float = DEFAULT_MIGRATION_LOCK_TIMEOUT_SECONDS):
+    """
+    Serializes schema creation and migration across threads and OS processes.
+    - File-backed SQLite: thread lock + OS advisory lock file (fcntl.flock on POSIX / msvcrt.locking on Windows).
+    - PostgreSQL: thread lock + session advisory lock (pg_try_advisory_lock).
+    - In-memory SQLite: thread lock only.
+    Raises TimeoutError if the lock cannot be acquired within timeout_seconds.
+    """
+    dialect_name = db_engine.dialect.name
+    db_file = getattr(db_engine.url, "database", None) if dialect_name == "sqlite" else None
+    lock_key = f"{dialect_name}:{os.path.abspath(db_file) if db_file and db_file != ':memory:' else str(db_engine.url)}"
+    tlock = _get_thread_lock_for_key(lock_key)
+
+    deadline = time.monotonic() + max(0.0, timeout_seconds)
+    acquired_thread = False
+    while True:
+        remaining = deadline - time.monotonic()
+        if tlock.acquire(timeout=max(0.0, min(0.1, remaining))):
+            acquired_thread = True
+            break
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"Timed out after {timeout_seconds}s waiting for local schema lock ({lock_key}).")
+
+    try:
+        if dialect_name == "sqlite" and db_file and db_file != ":memory:":
+            lock_path = f"{os.path.abspath(db_file)}.schema_migration.lock"
+            parent_dir = os.path.dirname(lock_path)
+            if parent_dir:
+                os.makedirs(parent_dir, exist_ok=True)
+            fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o666)
+            locked_file = False
+            try:
+                if os.fstat(fd).st_size == 0:
+                    os.write(fd, b"0")
+                while True:
+                    try:
+                        if fcntl is not None:
+                            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        elif msvcrt is not None:
+                            os.lseek(fd, 0, os.SEEK_SET)
+                            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                        locked_file = True
+                        break
+                    except (BlockingIOError, OSError):
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError(
+                                f"Timed out after {timeout_seconds}s waiting for cross-process SQLite migration lock ({lock_path})."
+                            )
+                        time.sleep(0.05)
+                yield
+            finally:
+                if locked_file:
+                    try:
+                        if fcntl is not None:
+                            fcntl.flock(fd, fcntl.LOCK_UN)
+                        elif msvcrt is not None:
+                            os.lseek(fd, 0, os.SEEK_SET)
+                            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                    except OSError:
+                        pass
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+        elif dialect_name == "postgresql":
+            adv_key = 842901234
+            with db_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as lock_conn:
+                acquired_pg = False
+                try:
+                    while True:
+                        acquired_pg = bool(
+                            lock_conn.execute(text("SELECT pg_try_advisory_lock(:k)"), {"k": adv_key}).scalar()
+                        )
+                        if acquired_pg:
+                            break
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError(
+                                f"Timed out after {timeout_seconds}s waiting for PostgreSQL advisory migration lock."
+                            )
+                        time.sleep(0.05)
+                    yield
+                finally:
+                    if acquired_pg:
+                        try:
+                            lock_conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": adv_key})
+                        except Exception:
+                            pass
+        else:
+            yield
+    finally:
+        if acquired_thread:
+            tlock.release()
+
+
+def initialize_database_schema(target_engine=None, timeout_seconds: float = DEFAULT_MIGRATION_LOCK_TIMEOUT_SECONDS):
+    """Creates missing ORM tables and runs schema migrations under a single cross-process lock."""
+    import importlib
+
+    importlib.import_module("backend.models")
+    db_engine = target_engine or engine
+    with _schema_migration_lock(db_engine, timeout_seconds=timeout_seconds):
+        Base.metadata.create_all(bind=db_engine)
+        ensure_schema_up_to_date(db_engine, _lock_held=True, timeout_seconds=timeout_seconds)
+
+
+def ensure_schema_up_to_date(
+    target_engine=None,
+    _lock_held: bool = False,
+    timeout_seconds: float = DEFAULT_MIGRATION_LOCK_TIMEOUT_SECONDS,
+):
     """Safely adds missing columns and default system entries to SQLite or PostgreSQL database if they don't exist."""
     db_engine = target_engine or engine
+    if not _lock_held:
+        with _schema_migration_lock(db_engine, timeout_seconds=timeout_seconds):
+            return ensure_schema_up_to_date(db_engine, _lock_held=True, timeout_seconds=timeout_seconds)
+
     try:
         inspector = inspect(db_engine)
         table_names = inspector.get_table_names()
@@ -480,16 +634,16 @@ def ensure_schema_up_to_date(target_engine=None):
                 conn.execute(text("CREATE INDEX IF NOT EXISTS ix_jantri_scan_cp_page ON jantri_scan_page_checkpoints(page_num)"))
 
         if "jantri_village_mappings" in table_names:
-            jvm_cols = {col["name"]: col for col in inspector.get_columns("jantri_village_mappings")}
-            dist_col = jvm_cols.get("district_id")
+            # Recheck column nullability after acquiring migration lock so waiting workers never rebuild twice
+            fresh_jvm_cols = {col["name"]: col for col in inspect(db_engine).get_columns("jantri_village_mappings")}
+            dist_col = fresh_jvm_cols.get("district_id")
             if dist_col and dist_col.get("nullable") is False:
-                is_sqlite_engine = "sqlite" in str(db_engine.url)
+                is_sqlite_engine = db_engine.dialect.name == "sqlite"
                 if not is_sqlite_engine:
                     with db_engine.begin() as conn:
                         conn.execute(text("ALTER TABLE jantri_village_mappings ALTER COLUMN district_id DROP NOT NULL"))
                     logger.info("✅ Migrated jantri_village_mappings.district_id to nullable (PostgreSQL).")
                 else:
-                    import re
                     with db_engine.connect() as read_conn:
                         orig_sql = read_conn.execute(
                             text("SELECT sql FROM sqlite_master WHERE type='table' AND name='jantri_village_mappings'")
@@ -499,7 +653,7 @@ def ensure_schema_up_to_date(target_engine=None):
                         ).fetchall()
                     if orig_sql:
                         new_sql = re.sub(
-                            r'(\bdistrict_id\b\s+\w+(?:\([^)]+\))?)\s+NOT\s+NULL',
+                            r'((?:^|[(,])\s*["`\[]?\bdistrict_id\b["`\]]?\s+[^,)]*?)\s+NOT\s+NULL',
                             r'\1',
                             orig_sql,
                             flags=re.IGNORECASE,
@@ -516,7 +670,8 @@ def ensure_schema_up_to_date(target_engine=None):
                                 conn.exec_driver_sql("PRAGMA foreign_keys=OFF")
                                 conn.commit()
                                 try:
-                                    with conn.begin():
+                                    conn.exec_driver_sql("BEGIN IMMEDIATE")
+                                    try:
                                         conn.execute(text("DROP TABLE IF EXISTS jantri_village_mappings__nullable_tmp"))
                                         conn.execute(text(tmp_sql))
                                         conn.execute(text("INSERT INTO jantri_village_mappings__nullable_tmp SELECT * FROM jantri_village_mappings"))
@@ -528,6 +683,10 @@ def ensure_schema_up_to_date(target_engine=None):
                                         conn.execute(text("ALTER TABLE jantri_village_mappings__nullable_tmp RENAME TO jantri_village_mappings"))
                                         for (idx_sql,) in idx_rows:
                                             conn.execute(text(idx_sql))
+                                        conn.commit()
+                                    except Exception:
+                                        conn.rollback()
+                                        raise
                                     logger.info(f"✅ Migrated jantri_village_mappings.district_id to nullable (SQLite, preserved {new_cnt} rows).")
                                 finally:
                                     conn.exec_driver_sql("PRAGMA foreign_keys=ON")
@@ -536,3 +695,4 @@ def ensure_schema_up_to_date(target_engine=None):
         logger.info("✅ Schema check completed successfully.")
     except Exception as e:
         logger.error(f"❌ Schema check failed: {e}")
+        raise

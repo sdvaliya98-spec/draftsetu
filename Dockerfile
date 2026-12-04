@@ -5,6 +5,7 @@ FROM python:3.11-slim
 ENV PYTHONDONTWRITEBYTECODE 1
 ENV PYTHONUNBUFFERED 1
 ENV PYTHONPATH=/app/backend
+ENV OMP_NUM_THREADS=2
 
 WORKDIR /app
 
@@ -22,6 +23,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     fonts-crosextra-caladea \
     fonts-noto-extra \
     fontconfig \
+    libgl1 \
+    libglib2.0-0 \
+    libgomp1 \
     && rm -rf /var/lib/apt/lists/* \
     && fc-cache -f -v
 
@@ -29,6 +33,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY backend/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 RUN pip install --no-cache-dir gunicorn uvicorn psutil
+RUN python -c "import pypdfium2, rapidocr_onnxruntime, onnxruntime; from rapidocr_onnxruntime import RapidOCR; print('OCR dependencies verified')"
 
 # Copy backend application code
 COPY backend/ ./backend/
@@ -49,4 +54,4 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
   CMD curl -f http://localhost:8000/api/health || exit 1
 
 # Start script
-CMD ["gunicorn", "-w", "4", "-k", "uvicorn.workers.UvicornWorker", "--bind", "0.0.0.0:8000", "backend.main:app"]
+CMD ["gunicorn", "-c", "/app/backend/gunicorn_conf.py", "-w", "4", "-k", "uvicorn.workers.UvicornWorker", "--bind", "0.0.0.0:8000", "backend.main:app"]
