@@ -1,0 +1,182 @@
+name: Docker Build & Smoke Verification
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - phase9a-jantri-integration
+
+permissions:
+  contents: read
+
+jobs:
+  verify-docker-images:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify clean workspace before Docker build
+        run: |
+          set -euo pipefail
+          test -f .dockerignore
+          test ! -f backend/.env
+          bad_files=$(find . -maxdepth 4 -type f \( -name "*.db" -o -name "*.db-*" -o -name "*.sqlite*" -o -name "*.bak*" -o -name "*.backup*" -o -name "*.dump" -o -name ".env" -o -name "*.pem" -o -name "*.key" \) -not -path "./.git/*" || true)
+          if [ -n "$bad_files" ]; then
+            echo "ERROR: Sensitive or database artifacts found in CI checkout:"
+            echo "$bad_files"
+            exit 1
+          fi
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build backend Docker image (isolated, no push)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          load: true
+          push: false
+          tags: draftsetu-backend:ci-verify
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,scope=backend,mode=max
+
+      - name: Record backend image size and verify no sensitive files inside image
+        run: |
+          set -euo pipefail
+          docker images draftsetu-backend:ci-verify
+          docker image inspect draftsetu-backend:ci-verify --format='Backend Image Size (bytes): {{.Size}}'
+          in_image=$(docker run --rm draftsetu-backend:ci-verify find /app -type f \( -name "*.db" -o -name "*.db-*" -o -name "*.sqlite*" -o -name "*.bak*" -o -name "*.env*" -o -name "*.pem" -o -name "*.key" \) || true)
+          if [ -n "$in_image" ]; then
+            echo "ERROR: Unexpected sensitive or DB files found inside backend image:"
+            echo "$in_image"
+            exit 1
+          fi
+
+      - name: Verify OCR imports, PDFium rendering, and synthetic RapidOCR fallback
+        run: |
+          set -euo pipefail
+          docker run --rm -i draftsetu-backend:ci-verify python - <<'EOF'
+          import pypdfium2
+          import rapidocr_onnxruntime
+          import onnxruntime
+          from PIL import Image, ImageDraw
+          from reportlab.pdfgen import canvas
+          from reportlab.lib.utils import ImageReader
+          from rapidocr_onnxruntime import RapidOCR
+
+          # 1. Generate synthetic image-only PDF inside container /tmp
+          img = Image.new("RGB", (1200, 320), "white")
+          draw = ImageDraw.Draw(img)
+          draw.text((60, 110), "District: Ahmedabad   Village: SHREEDHARA CORP", fill="black")
+          pdf_path = "/tmp/ci_synthetic_ocr.pdf"
+          c = canvas.Canvas(pdf_path, pagesize=(1200, 320))
+          c.drawImage(ImageReader(img), 0, 0, width=1200, height=320)
+          c.showPage()
+          c.save()
+
+          # 2. Render page using PDFium at scale=1.2
+          pdf_doc = pypdfium2.PdfDocument(pdf_path)
+          pil_img = pdf_doc[0].render(scale=1.2).to_pil()
+          assert pil_img.size[0] > 0 and pil_img.size[1] > 0
+          pdf_doc.close()
+
+          # 3. Run RapidOCR on the rendered raster page
+          engine = RapidOCR(use_cls=False)
+          result, _ = engine(pil_img, use_cls=False)
+          extracted = " ".join(line[1] for line in (result or []) if len(line) > 1 and line[1]).strip()
+          print("Synthetic OCR extracted length:", len(extracted))
+          assert len(extracted) > 10, f"Unexpected empty OCR result: {extracted!r}"
+          EOF
+
+      - name: Verify Gunicorn config import (PYTHONPATH=/app/backend) and schema init hook
+        run: |
+          set -euo pipefail
+          docker run --rm -i \
+            -e DATABASE_URL="sqlite:////tmp/ci_gunicorn_schema.db" \
+            -e SECRET_KEY="ci-synthetic-test-key-not-for-prod" \
+            -e ENV="test" \
+            draftsetu-backend:ci-verify python -I - <<'EOF'
+          import os
+          import sys
+          from sqlalchemy import inspect as sa_inspect
+
+          sys.path.insert(0, os.environ.get("PYTHONPATH", "/app/backend"))
+          import gunicorn_conf
+          gunicorn_conf.on_starting(None)
+          assert os.environ.get("DRAFTSETU_SCHEMA_READY") == "1"
+
+          from backend import database
+          from backend.main import app
+          assert app is not None
+          tables = set(sa_inspect(database.engine).get_table_names())
+          assert {"users", "jantri_village_mappings", "jantri_worker_leases"}.issubset(tables)
+          print("Gunicorn master schema init verified; tables:", len(tables))
+          EOF
+          docker run --rm draftsetu-backend:ci-verify gunicorn -c /app/backend/gunicorn_conf.py --check-config backend.main:app
+
+      - name: Start backend container and verify /api/health
+        run: |
+          set -euo pipefail
+          docker run -d --name draftsetu-ci-backend \
+            -p 18000:8000 \
+            -e DATABASE_URL="sqlite:////tmp/ci_health.db" \
+            -e SECRET_KEY="ci-synthetic-test-key-not-for-prod" \
+            -e ENV="test" \
+            draftsetu-backend:ci-verify
+          trap 'docker logs draftsetu-ci-backend || true; docker rm -f draftsetu-ci-backend || true' EXIT
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:18000/api/health -o /tmp/health.json; then
+              python3 - <<'EOF'
+          import json
+          with open("/tmp/health.json", "r", encoding="utf-8") as fh:
+              data = json.load(fh)
+          print("Health response:", data)
+          assert data["status"] == "online", data
+          assert data["services"]["database"] == "ok", data
+          assert data["services"]["storage"] == "ok", data
+          EOF
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "ERROR: Backend container failed /api/health check"
+          exit 1
+
+      - name: Set up Node.js and build frontend dist/ for Dockerfile.frontend
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+
+      - name: Build frontend assets
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run build
+
+      - name: Build frontend Docker image (isolated, no push)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile.frontend
+          load: true
+          push: false
+          tags: draftsetu-frontend:ci-verify
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,scope=frontend,mode=max
+
+      - name: Verify frontend static assets and Nginx config inside image
+        run: |
+          set -euo pipefail
+          docker images draftsetu-frontend:ci-verify
+          docker image inspect draftsetu-frontend:ci-verify --format='Frontend Image Size (bytes): {{.Size}}'
+          docker run --rm draftsetu-frontend:ci-verify sh -c '
+            set -eu
+            test -s /usr/share/nginx/html/index.html
+            test -s /usr/share/nginx/html/logo.png
+            test -s /usr/share/nginx/html/robots.txt
+            test -s /usr/share/nginx/html/sitemap.xml
+            nginx -t
+          '
