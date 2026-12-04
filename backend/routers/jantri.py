@@ -316,7 +316,9 @@ def get_district_availability_summary(
 
     agri_enabled = jantri_master.is_category_enabled_for_district(db, district_id, "RURAL", "AGRICULTURE")
     na_enabled = jantri_master.is_category_enabled_for_district(db, district_id, "RURAL", "NON_AGRICULTURE")
-    np_enabled = jantri_master.is_category_enabled_for_district(db, district_id, "NAGARPALIKA", "COMBINED")
+    np_combined_enabled = jantri_master.is_category_enabled_for_district(db, district_id, "NAGARPALIKA", "COMBINED")
+    np_na_enabled = jantri_master.is_category_enabled_for_district(db, district_id, "NAGARPALIKA", "NON_AGRICULTURE")
+    np_enabled = bool(np_combined_enabled or (np_na_enabled and np_count > 0))
     corp_enabled = jantri_master.is_category_enabled_for_district(db, district_id, "CORPORATION", "URBAN_RATES")
 
     agri_avail = bool(agri_enabled and rural_agri_count > 0)

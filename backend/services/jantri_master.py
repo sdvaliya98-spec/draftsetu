@@ -1409,64 +1409,96 @@ def get_district_availability_matrix(db: Session, search: Optional[str] = None, 
         if doc.district_id and key:
             doc_map[(doc.district_id, key)] = doc
 
-    # Aggregate mapping stats per (district_id, area_type, category_id)
+    # Aggregate mapping stats per (district_id, availability_key) using category code normalization
     m_stats = db.query(
         models.JantriVillageMapping.district_id,
         models.JantriVillageMapping.area_type,
-        models.JantriVillageMapping.category_id,
+        models.JantriCategory.code,
         func.count(models.JantriVillageMapping.id),
+    ).outerjoin(
+        models.JantriCategory, models.JantriVillageMapping.category_id == models.JantriCategory.id
     ).group_by(
         models.JantriVillageMapping.district_id,
         models.JantriVillageMapping.area_type,
-        models.JantriVillageMapping.category_id,
+        models.JantriCategory.code,
     ).all()
-    m_counts = {(r[0], r[1] or "RURAL", r[2]): r[3] for r in m_stats}
+    m_counts: Dict[tuple, int] = {}
+    for d_id, row_at, cat_code, cnt in m_stats:
+        k = resolve_availability_key(row_at or "RURAL", cat_code)
+        if d_id and k:
+            m_counts[(d_id, k)] = m_counts.get((d_id, k), 0) + cnt
 
     a_stats = db.query(
         models.JantriVillageMapping.district_id,
         models.JantriVillageMapping.area_type,
-        models.JantriVillageMapping.category_id,
+        models.JantriCategory.code,
         func.count(models.JantriVillageMapping.id),
+    ).outerjoin(
+        models.JantriCategory, models.JantriVillageMapping.category_id == models.JantriCategory.id
     ).filter(models.JantriVillageMapping.approval_status == "Approved").group_by(
         models.JantriVillageMapping.district_id,
         models.JantriVillageMapping.area_type,
-        models.JantriVillageMapping.category_id,
+        models.JantriCategory.code,
     ).all()
-    a_counts = {(r[0], r[1] or "RURAL", r[2]): r[3] for r in a_stats}
+    a_counts: Dict[tuple, int] = {}
+    for d_id, row_at, cat_code, cnt in a_stats:
+        k = resolve_availability_key(row_at or "RURAL", cat_code)
+        if d_id and k:
+            a_counts[(d_id, k)] = a_counts.get((d_id, k), 0) + cnt
 
     p_stats = db.query(
         models.JantriVillageMapping.district_id,
         models.JantriVillageMapping.area_type,
-        models.JantriVillageMapping.category_id,
+        models.JantriCategory.code,
         func.count(models.JantriVillageMapping.id),
-    ).filter(models.JantriVillageMapping.is_published == True).group_by(
+    ).join(
+        models.JantriDocument, models.JantriVillageMapping.document_id == models.JantriDocument.id
+    ).outerjoin(
+        models.JantriCategory, models.JantriVillageMapping.category_id == models.JantriCategory.id
+    ).filter(
+        models.JantriVillageMapping.is_published == True,
+        models.JantriVillageMapping.approval_status == "Approved",
+        models.JantriDocument.scan_status == "COMPLETED",
+    ).group_by(
         models.JantriVillageMapping.district_id,
         models.JantriVillageMapping.area_type,
-        models.JantriVillageMapping.category_id,
+        models.JantriCategory.code,
     ).all()
-    p_counts = {(r[0], r[1] or "RURAL", r[2]): r[3] for r in p_stats}
+    p_counts: Dict[tuple, int] = {}
+    for d_id, row_at, cat_code, cnt in p_stats:
+        k = resolve_availability_key(row_at or "RURAL", cat_code)
+        if d_id and k:
+            p_counts[(d_id, k)] = p_counts.get((d_id, k), 0) + cnt
 
     result = []
     for d in districts:
         cats_obj = {}
         total_docs = 0
         total_published = 0
+        av_np_na = avail_map.get((d.id, "NAGARPALIKA_NA"))
+        np_na_enabled = bool(av_np_na.is_enabled) if av_np_na else False
+        np_combined_pub = p_counts.get((d.id, "NAGARPALIKA_COMBINED"), 0)
+        np_na_pub = p_counts.get((d.id, "NAGARPALIKA_NA"), 0)
+
         for key, meta in AVAILABILITY_CATEGORY_META.items():
             av = avail_map.get((d.id, key))
             doc = doc_map.get((d.id, key))
-            at, cid = meta["area_type"], meta["category_id"]
-            mc = m_counts.get((d.id, at, cid), 0)
-            ac = a_counts.get((d.id, at, cid), 0)
-            pc = p_counts.get((d.id, at, cid), 0)
+            mc = m_counts.get((d.id, key), 0)
+            ac = a_counts.get((d.id, key), 0)
+            pc = p_counts.get((d.id, key), 0)
             if doc:
                 total_docs += 1
             total_published += pc
+
+            effective_enabled = bool(av.is_enabled) if av else False
+            if key == "NAGARPALIKA_COMBINED" and not effective_enabled and np_na_enabled and np_combined_pub > 0 and np_na_pub == 0:
+                effective_enabled = True
 
             cats_obj[key] = {
                 "category_key": key,
                 "label_gu": meta["label_gu"],
                 "label_en": meta["label_en"],
-                "is_enabled": bool(av.is_enabled) if av else False,
+                "is_enabled": effective_enabled,
                 "pdf_uploaded": bool(doc),
                 "document_id": doc.id if doc else None,
                 "file_name": doc.file_name if doc else None,
@@ -1533,9 +1565,45 @@ def is_category_enabled_for_district(db: Session, district_id: int, area_type: s
     if not key:
         return True
     av = db.query(models.JantriDistrictAvailability).filter_by(district_id=district_id, category_key=key).first()
-    if not av:
-        return False
-    return bool(av.is_enabled)
+    if av and av.is_enabled:
+        return True
+
+    # Compatibility guard: if Nagarpalika was enabled under NAGARPALIKA_NA (e.g. doc category_id=2)
+    # while published approved mappings exist under COMBINED (with 0 published NAGARPALIKA_NA mappings),
+    # treat NAGARPALIKA_COMBINED as enabled without altering any DB rows.
+    if key == "NAGARPALIKA_COMBINED":
+        av_na = db.query(models.JantriDistrictAvailability).filter_by(
+            district_id=district_id, category_key="NAGARPALIKA_NA"
+        ).first()
+        if av_na and av_na.is_enabled:
+            has_published_combined = db.query(models.JantriVillageMapping.id).join(
+                models.JantriDocument, models.JantriVillageMapping.document_id == models.JantriDocument.id
+            ).outerjoin(
+                models.JantriCategory, models.JantriVillageMapping.category_id == models.JantriCategory.id
+            ).filter(
+                models.JantriVillageMapping.district_id == district_id,
+                models.JantriVillageMapping.area_type == "NAGARPALIKA",
+                models.JantriVillageMapping.is_published == True,
+                models.JantriVillageMapping.approval_status == "Approved",
+                models.JantriDocument.scan_status == "COMPLETED",
+                (models.JantriCategory.code == "COMBINED") | (models.JantriVillageMapping.category_id == 3) | (models.JantriVillageMapping.category_id == None),
+            ).first() is not None
+            has_published_na = db.query(models.JantriVillageMapping.id).join(
+                models.JantriDocument, models.JantriVillageMapping.document_id == models.JantriDocument.id
+            ).join(
+                models.JantriCategory, models.JantriVillageMapping.category_id == models.JantriCategory.id
+            ).filter(
+                models.JantriVillageMapping.district_id == district_id,
+                models.JantriVillageMapping.area_type == "NAGARPALIKA",
+                models.JantriVillageMapping.is_published == True,
+                models.JantriVillageMapping.approval_status == "Approved",
+                models.JantriDocument.scan_status == "COMPLETED",
+                models.JantriCategory.code == "NON_AGRICULTURE",
+            ).first() is not None
+            if has_published_combined and not has_published_na:
+                return True
+
+    return False
 
 
 # ---------------------------------------------------------------------------
